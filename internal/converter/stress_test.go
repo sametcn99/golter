@@ -303,7 +303,7 @@ func TestLargePDF(t *testing.T) {
 	before := fingerprint(t, src)
 	optimized := stressConvert(t, src, ".pdf")
 	text := stressConvert(t, optimized, ".md")
-	original, e := exec.CommandContext(t.Context(), reader, "-nopgbrk", src, "-").Output()
+	original, e := exec.CommandContext(t.Context(), reader, "-enc", "UTF-8", "-nopgbrk", src, "-").Output()
 	if e != nil {
 		t.Fatal(e)
 	}

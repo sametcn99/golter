@@ -185,6 +185,12 @@ func buildFFmpegArgs(src, target string, quality videoQuality) []string {
 		}
 	}
 
+	// Older FFmpeg defaults duplicate frames to fill a constant frame rate
+	// for MOV and MP4. Preserve the presentation timestamps instead.
+	if !strings.EqualFold(filepath.Ext(src), ".gif") && (strings.HasSuffix(targetLower, ".mp4") || strings.HasSuffix(targetLower, ".mov")) {
+		args = append(args, "-fps_mode", "passthrough")
+	}
+
 	// Add output file
 	args = append(args, target)
 

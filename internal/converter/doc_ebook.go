@@ -27,6 +27,12 @@ func (c *DocumentConverter) convertEbookToTextFormat(ctx context.Context, src, t
 	}
 	defer cleanup()
 
+	// Calibre can insert an SVG-only titlepage into the temporary EPUB.
+	// Avoid manufacturing a section with no Markdown, and ask for a
+	// standard img element when the original book already has a cover.
+	if strings.EqualFold(filepath.Ext(target), ".md") {
+		opts.EbookArgs = append([]string{"--no-default-epub-cover", "--no-svg-cover"}, opts.EbookArgs...)
+	}
 	if err := c.convertEbookWithCalibre(ctx, src, tempBook, opts); err != nil {
 		return err
 	}

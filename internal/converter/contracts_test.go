@@ -129,7 +129,7 @@ func TestContentRoute(t *testing.T) {
 				path := r.Destination
 				if src == ".pdf" {
 					if dst == ".pdf" {
-						b, e := exec.Command(requireTool(t, "pdftotext"), path, "-").Output()
+						b, e := exec.Command(requireTool(t, "pdftotext"), "-enc", "UTF-8", path, "-").Output()
 						if e != nil || !bytes.Contains(b, []byte("Hello World")) {
 							t.Fatal(string(b), e)
 						}
@@ -279,7 +279,7 @@ func TestPDFTextAndEntities(t *testing.T) {
 	})
 	t.Run("Poppler", func(t *testing.T) {
 		tool := requireTool(t, "pdftotext")
-		data, err := exec.Command(tool, out, "-").Output()
+		data, err := exec.Command(tool, "-enc", "UTF-8", out, "-").Output()
 		if err != nil || !strings.Contains(string(data), text) {
 			t.Fatal(string(data), err)
 		}
@@ -430,7 +430,7 @@ func TestBuiltinDocumentRoute(t *testing.T) {
 				}
 				switch dst {
 				case ".pdf":
-					b, e := exec.Command(reader, out, "-").Output()
+					b, e := exec.Command(reader, "-enc", "UTF-8", out, "-").Output()
 					if e != nil || !strings.Contains(strings.Join(strings.Fields(string(b)), " "), "Hello World") {
 						t.Fatal(string(b), e)
 					}

@@ -301,7 +301,7 @@ func TestAdvertisedEbookConversions(t *testing.T) {
 					case ".txt", ".md", ".html":
 						verify(t, readText(t, dst))
 					case ".pdf":
-						out, err := exec.Command(pdfReader, dst, "-").CombinedOutput()
+						out, err := exec.Command(pdfReader, "-enc", "UTF-8", dst, "-").CombinedOutput()
 						if err != nil {
 							t.Fatalf("PDF text %q: %v", out, err)
 						}
