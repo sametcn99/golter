@@ -5,11 +5,17 @@ import (
 	"os"
 
 	"github.com/sametcn99/golter/internal/tui"
+	"github.com/sametcn99/golter/internal/version"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		fmt.Println("golter", version.Current)
+		return
+	}
+
 	// Get initial path from args or use current directory
 	initialPath := ""
 	if len(os.Args) > 1 {

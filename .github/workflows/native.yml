@@ -41,6 +41,7 @@ jobs:
     env:
       GOTOOLCHAIN: go1.24.4
       VERSION: ${{ inputs.version }}
+      ASSET: bin/golter-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,6 +49,10 @@ jobs:
           - os: linux
             arch: amd64
             runner: ubuntu-24.04
+            ext: ""
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
             ext: ""
           - os: windows
             arch: amd64
@@ -93,15 +98,34 @@ jobs:
         shell: bash
         run: test "$(go env GOVERSION)" = "$GOTOOLCHAIN"
 
-      - name: Install integration tools
+      - name: Install Linux build and packaging tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg pandoc calibre poppler-utils
+          sudo apt-get install -y musl-tools gettext-base squashfs-tools flatpak ostree libarchive-tools rpm
+          if [[ "${{ matrix.arch }}" == amd64 ]]; then
+            sudo apt-get install -y ffmpeg pandoc calibre poppler-utils
+          fi
 
-      - name: Capture tool versions and encoder support
-        if: runner.os == 'Linux'
+      - name: Build from a clean checkout and check embedded commit
+        shell: bash
+        env:
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+        run: bash tests/build_release.sh "$ASSET"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Full integration and race tests
+        if: runner.os == 'Linux' && matrix.arch == 'amd64'
+        env:
+          GOLTER_REQUIRE_TOOLS: '1'
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
         run: |
+          evidence="$RUNNER_TEMP/evidence"
+          mkdir -p "$evidence"
           {
             go version
             ffmpeg -version
@@ -110,37 +134,18 @@ jobs:
             pandoc --version
             ebook-convert --version
             pdftotext -v 2>&1
-          } > tools.txt
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Full integration and race tests
-        if: runner.os == 'Linux'
-        env:
-          GOLTER_REQUIRE_TOOLS: '1'
-          QT_QPA_PLATFORM: offscreen
-        shell: bash
-        run: |
-          set -o pipefail
-          go test -race -parallel=1 -json -count=1 -coverprofile=coverage.out ./... | tee test-results.jsonl
-          python3 tests/coverage_summary.py test-results.jsonl coverage.out | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+          } > "$evidence/tools.txt"
+          go test -race -parallel=1 -json -count=1 -coverprofile="$evidence/coverage.out" ./... | tee "$evidence/test-results.jsonl"
+          python3 tests/coverage_summary.py "$evidence/test-results.jsonl" "$evidence/coverage.out" | tee "$evidence/summary.md" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
-            go test -race -parallel=1 -json -count=1 -coverprofile=repeat.out ./... > repeat.jsonl
-            python3 tests/coverage_summary.py repeat.jsonl repeat.out > repeat.md
+            go test -race -parallel=1 -json -count=1 -coverprofile="$evidence/repeat.out" ./... > "$evidence/repeat.jsonl"
+            python3 tests/coverage_summary.py "$evidence/repeat.jsonl" "$evidence/repeat.out" > "$evidence/repeat.md"
+            tar -czf bin/linux-test-evidence.tar.gz -C "$evidence" test-results.jsonl coverage.out repeat.jsonl repeat.out summary.md repeat.md tools.txt -C "$GITHUB_WORKSPACE" internal/converter/testdata/routes.txt
           fi
 
       - name: Native tests
-        if: runner.os != 'Linux'
+        if: runner.os != 'Linux' || matrix.arch == 'arm64'
         run: go test -count=1 ./...
-
-      - name: Build Application
-        shell: bash
-        run: |
-          mkdir -p bin
-          LDFLAGS="-s -w -X 'github.com/sametcn99/golter/internal/version.Current=$VERSION'"
-          export CGO_ENABLED=1
-          GOOS=${{ matrix.os }} GOARCH=${{ matrix.arch }} go build -ldflags="$LDFLAGS" -o bin/golter-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }} .
 
       - name: Exercise the built executable in a terminal
         shell: bash
@@ -153,25 +158,44 @@ jobs:
             py=.venv/bin/python
           fi
           "$py" -m pip install 'ptyprocess==0.7.0; sys_platform != "win32"' 'pywinpty>=2,<4; sys_platform == "win32"'
-          "$py" tests/terminal_smoke.py bin/golter-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
+          "$py" tests/terminal_smoke.py "$ASSET"
 
-      - name: Attach tested binary to the draft
+      - name: Package Linux builds and exercise AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          bash packaging/linux/tools.sh "$RUNNER_TEMP/tools"
+          bash packaging/linux/package.sh "$ARCH" "$VERSION" "$ASSET" bin "$RUNNER_TEMP/tools"
+          bash packaging/linux/verify.sh "$ASSET" bin "$ARCH" "$VERSION"
+          APPIMAGE_EXTRACT_AND_RUN=1 .venv/bin/python tests/terminal_smoke.py "$ASSET.AppImage"
+
+      - name: Install packages on Debian, Alpine and an isolated RPM root
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for image in debian:bookworm-slim alpine:3.22; do
+            docker run --rm --network none -v "$PWD/bin:/packages:ro" "$image" sh -ec '
+              if command -v dpkg >/dev/null; then
+                dpkg -i /packages/*.deb
+              else
+                apk add --no-network --allow-untrusted /packages/*.apk
+              fi
+              golter --version' | grep -Fx "golter $VERSION"
+          done
+          root=$(mktemp -d)
+          sudo rpm --root "$root" --initdb
+          sudo rpm --root "$root" -i --nodeps "$ASSET.rpm"
+          cmp "$ASSET" "$root/usr/bin/golter"
+          test "$("$root/usr/bin/golter" --version)" = "golter $VERSION"
+
+      - name: Attach tested assets to this commit's draft
         if: inputs.upload
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          ASSET: bin/golter-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.ext }}
         shell: bash
         run: |
-          test "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" = true
-          gh release upload "v$VERSION" "$ASSET" --clobber
-
-      - name: Attach Linux integration results
-        if: inputs.upload && runner.os == 'Linux'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        shell: bash
-        run: |
-          tar -czf linux-test-evidence.tar.gz test-results.jsonl coverage.out repeat.jsonl repeat.out summary.md repeat.md tools.txt internal/converter/testdata/routes.txt
-          gh release upload "v$VERSION" linux-test-evidence.tar.gz --clobber
+          gh release view "v$VERSION" --json isDraft,targetCommitish | jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha'
+          gh release upload "v$VERSION" bin/* --clobber

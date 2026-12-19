@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Golter
+Type=Application
+Comment=Convert files in a terminal
+Exec=golter
+Icon=golter
+Terminal=true
+Categories=Utility;

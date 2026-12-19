@@ -15,7 +15,7 @@ jobs:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/native.yml
     with:
-      version: pr-${{ github.event.number }}
+      version: 0.0.0.${{ github.event.number }}
 
   draft:
     if: github.event_name == 'push'
@@ -64,11 +64,41 @@ jobs:
       - name: Verify assets and publish
         shell: bash
         run: |
-          gh release view "$TAG" --json isDraft,targetCommitish,assets | jq -e --arg sha "$GITHUB_SHA" '
+          gh release view "$TAG" --json isDraft,targetCommitish,assets > draft.json
+          python3 - <<'PYTHON'
+          import json, os, re
+          from pathlib import Path
+
+          draft = json.loads(Path("draft.json").read_text())
+          if not draft["isDraft"] or draft["targetCommitish"] != os.environ["GITHUB_SHA"]:
+              raise SystemExit("Unexpected release target")
+          expected = {"golter-darwin-amd64", "golter-darwin-arm64",
+                      "golter-windows-amd64.exe", "linux-test-evidence.tar.gz"}
+          version = os.environ["TAG"][1:]
+          for arch, cpu in [("amd64", "x86_64"), ("arm64", "aarch64")]:
+              for suffix in ("", ".AppImage", ".deb", ".rpm", ".apk", ".ipk", ".pkg.tar.zst",
+                             ".snap", ".flatpak", ".tar.gz", ".nix"):
+                  expected.add(f"golter-linux-{arch}{suffix}")
+              expected.add(f"golter-{version}-{cpu}-1.txz")
+          sums = {}
+          for asset in draft["assets"]:
+              name = asset["name"]
+              if name == "SHA256SUMS":
+                  continue  # A retry will replace this file.
+              digest = asset.get("digest") or ""
+              if asset["size"] <= 0 or asset["state"] != "uploaded" or not re.fullmatch("sha256:[0-9a-f]{64}", digest):
+                  raise SystemExit(f"Invalid upload for {name}")
+              sums[name] = digest.split(":")[1]
+          if set(sums) != expected:
+              raise SystemExit(f"Asset mismatch {expected ^ set(sums)}")
+          Path("SHA256SUMS").write_text("".join(f"{sums[n]}  {n}\n" for n in sorted(sums)))
+          PYTHON
+          gh release upload "$TAG" SHA256SUMS --clobber
+          digest=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          gh release view "$TAG" --json isDraft,targetCommitish,assets | jq -e --arg sha "$GITHUB_SHA" --arg sum "sha256:$digest" '
             .isDraft and .targetCommitish == $sha and
-            all(.assets[]; .size > 0 and .state == "uploaded") and
-            ([.assets[].name] | sort) == [
-              "golter-darwin-amd64", "golter-darwin-arm64", "golter-linux-amd64",
-              "golter-windows-amd64.exe", "linux-test-evidence.tar.gz"
-            ]'
+            (.assets | length == 29) and
+            any(.assets[]; .name == "SHA256SUMS" and .state == "uploaded" and .digest == $sum)'
           gh release edit "$TAG" --draft=false --latest
+          gh release view "$TAG" --json isDraft,isPrerelease,url,assets | jq -e '
+            (.isDraft == false and .isPrerelease == false and (.assets | length == 29))'

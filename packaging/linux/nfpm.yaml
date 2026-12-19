@@ -1,0 +1,21 @@
+name: golter
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+version_schema: none
+release: 1
+section: utils
+priority: optional
+maintainer: Samet <sametcn99@users.noreply.github.com>
+description: Terminal file converter for images, media, structured data and documents
+homepage: https://github.com/sametcn99/golter
+license: GPL-3.0-only
+contents:
+  - src: "${BINARY}"
+    dst: /usr/bin/golter
+    file_info:
+      mode: 0755
+  - src: LICENSE
+    dst: /usr/share/licenses/golter/LICENSE
+  - src: README.md
+    dst: /usr/share/doc/golter/README.md

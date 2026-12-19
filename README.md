@@ -14,6 +14,7 @@ Terminal-based file converter built with Go. It provides a modern, user-friendly
   - [Documents](#documents)
 - [Installation](#installation)
   - [Prerequisites](#prerequisites)
+  - [Linux downloads](#linux-downloads)
   - [Quick Install](#quick-install)
   - [Build from Source](#build-from-source)
   - [Platform-Specific Setup](#platform-specific-setup)
@@ -139,11 +140,42 @@ Set `GOLTER_OFFLINE=1` to skip the GitHub update check. External converters run 
 
 ### Prerequisites
 
-- **Go 1.24.4+** and a C compiler for CGO (WebP). On Windows, use a GCC toolchain compatible with Go, such as MinGW-w64.
+- **For source builds only**, Go 1.24.4+ and a C compiler for CGO (WebP). On Windows, use a GCC toolchain compatible with Go, such as MinGW-w64.
 - **ffmpeg and ffprobe** (required for video/audio conversion)
 - **Poppler pdftotext** (recommended for PDF text extraction, required for composite Unicode fonts)
 - **Calibre (ebook-convert)** (required for ebook conversions beyond EPUB)
 - **Pandoc** (required for DOCX conversions)
+
+### Linux downloads
+
+Choose a file from the [latest release](https://github.com/sametcn99/golter/releases/latest). Use `amd64` for `x86_64` or `arm64` for `aarch64` as reported by `uname -m`. The examples use amd64. The static executable also runs on musl systems. It includes the built-in converters. Install the optional tools above on the host for additional formats.
+
+Download `SHA256SUMS` and your selected asset from the same trusted release into a new directory. Check the chosen file before installation. Substitute your exact filename.
+
+```bash
+file=golter-linux-amd64.AppImage
+awk -v file="$file" '$2 == file' SHA256SUMS | sha256sum -c - &&
+  chmod +x "$file" && "./$file" --version
+```
+
+Run `./golter-linux-amd64.AppImage` in a terminal. Without FUSE use `./golter-linux-amd64.AppImage --appimage-extract-and-run`. For the smallest setup steps on any compatible Linux, download the standalone `golter-linux-amd64` and use `install -Dm755 golter-linux-amd64 "$HOME/.local/bin/golter"`. The `.tar.gz` archive also includes the README and license.
+
+| System or package manager | Local installation from a verified release file |
+|---|---|
+| Debian, Ubuntu, Mint, Pop!_OS | `sudo apt install ./golter-linux-amd64.deb` |
+| Fedora, RHEL, Rocky, AlmaLinux | `sudo dnf install ./golter-linux-amd64.rpm` |
+| openSUSE | `sudo zypper install ./golter-linux-amd64.rpm` |
+| Arch, EndeavourOS, Manjaro | `sudo pacman -U ./golter-linux-amd64.pkg.tar.zst` |
+| Alpine | `sudo apk add --allow-untrusted ./golter-linux-amd64.apk` |
+| opkg with matching package architecture | `opkg install ./golter-linux-amd64.ipk` |
+| Slackware pkgtools | `sudo installpkg golter-<version>-x86_64-1.txz` (replace `<version>`) |
+| Nix with nixpkgs | `nix-build ./golter-linux-amd64.nix` then `./result/bin/golter` |
+| Snap | `sudo snap install --dangerous ./golter-linux-amd64.snap` |
+| Flatpak | `flatpak install --user --bundle ./golter-linux-amd64.flatpak` then `flatpak run io.github.sametcn99.Golter` |
+
+These are direct downloads. They are unsigned and do not register a distribution repository or store. Checksums detect corruption. The Alpine and Snap commands explicitly allow local unsigned packages. Use them only if you trust the release. Confirm installation with `golter --version`. For other distributions, including Gentoo and Void, use the standalone binary, archive or AppImage.
+
+Snap and Flatpak restrict filesystem access and may lack external converters available on the host. The Flatpak uses the Freedesktop 26.08 runtime. Use the native packages or AppImage for host FFmpeg, Calibre, Pandoc and Poppler integration. Other CPU architectures require a source build. Compatibility depends on the kernel, architecture and package manager.
 
 ### Quick Install
 
