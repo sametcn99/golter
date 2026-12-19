@@ -5,6 +5,10 @@ import "context"
 // Options holds parameters for the conversion.
 type Options struct {
 	Quality    string
+	Profile    Profile
+	WAV        WAVSettings
+	media      *mediaInfo
+	engine     string
 	PandocArgs []string
 	EbookArgs  []string
 }
@@ -21,4 +25,31 @@ type Converter interface {
 	SupportedTargetFormats(srcExt string) []string
 	// Convert performs the conversion.
 	Convert(ctx context.Context, src, target string, opts Options) error
+}
+
+// Profile is stable across display names and translations.
+type Profile string
+
+const (
+	High     Profile = "High"
+	Balanced Profile = "Balanced"
+	Compact  Profile = "Compact"
+	Preserve Profile = "Preserve"
+	Custom   Profile = "Custom"
+	Fast     Profile = "Fast"
+	Maximum  Profile = "Maximum"
+	Lossless Profile = "Lossless"
+)
+
+func (o Options) profile() Profile {
+	if o.Profile != "" {
+		return o.Profile
+	}
+	switch o.Quality {
+	case "Low":
+		return Compact
+	case "Medium":
+		return Balanced
+	}
+	return Profile(o.Quality)
 }

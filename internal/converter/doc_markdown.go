@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"golang.org/x/image/font/sfnt"
+	"golang.org/x/net/html"
 	"os"
-	"os/exec"
+	"unicode"
+
 	"path/filepath"
 	"strings"
 
@@ -19,7 +22,7 @@ import (
 )
 
 func (c *DocumentConverter) convertMarkdownToHTML(ctx context.Context, src, target string) error {
-	source, err := os.ReadFile(src)
+	source, err := readDocument(ctx, src)
 	if err != nil {
 		return fmt.Errorf("failed to read markdown file: %w", err)
 	}
@@ -62,7 +65,7 @@ func (c *DocumentConverter) convertMarkdownToHTML(ctx context.Context, src, targ
 <body>
 %s
 </body>
-</html>`, filepath.Base(src), buf.String())
+</html>`, html.EscapeString(filepath.Base(src)), buf.String())
 
 	if err := os.WriteFile(target, []byte(html), 0644); err != nil {
 		return fmt.Errorf("failed to write HTML file: %w", err)
@@ -71,17 +74,19 @@ func (c *DocumentConverter) convertMarkdownToHTML(ctx context.Context, src, targ
 	return nil
 }
 
-func (c *DocumentConverter) convertMarkdownToPDF(ctx context.Context, src, target string) error {
-	// Use pandoc as primary engine (supports full HTML: tables, code blocks, etc.)
-	if _, err := exec.LookPath("pandoc"); err == nil {
-		if err := c.convertWithPandoc(ctx, src, target, Options{}); err == nil {
-			return nil
-		}
-		// pandoc failed (e.g. missing pdflatex), fall through to fpdf
+func (c *DocumentConverter) convertMarkdownToPDF(ctx context.Context, src, target string, opts Options) error {
+	// Keep the preflight choice stable. An engine failure must be visible.
+	if opts.engine == "pandoc" {
+		return c.convertWithPandoc(ctx, src, target, opts)
 	}
-
+	if opts.engine == "" {
+		tools := toolsAvailable{}
+		if tools.has("pandoc") && tools.has("pdflatex") {
+			return c.convertWithPandoc(ctx, src, target, opts)
+		}
+	}
 	// Fallback: goldmark → HTML → fpdf (limited tag support)
-	source, err := os.ReadFile(src)
+	source, err := readDocument(ctx, src)
 	if err != nil {
 		return fmt.Errorf("failed to read markdown file: %w", err)
 	}
@@ -91,10 +96,10 @@ func (c *DocumentConverter) convertMarkdownToPDF(ctx context.Context, src, targe
 		return fmt.Errorf("failed to convert markdown: %w", err)
 	}
 
-	return writeHTMLAsPDF(target, htmlBuf.String())
+	return writeHTMLAsPDF(ctx, target, htmlBuf.String())
 }
 
-func writeHTMLAsPDF(target, content string) error {
+func writeHTMLAsPDF(ctx context.Context, target, content string) error {
 	pdfDoc := fpdf.New("P", "mm", "A4", "")
 	pdfDoc.SetMargins(20, 20, 20)
 	pdfDoc.AddPage()
@@ -105,8 +110,71 @@ func writeHTMLAsPDF(target, content string) error {
 	pdfDoc.SetFont("Go", "", 12)
 
 	_, lineHt := pdfDoc.GetFontSize()
-	html := pdfDoc.HTMLBasicNew()
-	html.Write(lineHt, content)
+	tree, err := html.Parse(strings.NewReader(content))
+	if err != nil {
+		return err
+	}
+	font, err := sfnt.Parse(goregular.TTF)
+	if err != nil {
+		return err
+	}
+	var lookup sfnt.Buffer
+	var render func(*html.Node, bool, bool) error
+	render = func(n *html.Node, bold, italic bool) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if n.Type == html.TextNode {
+			for _, r := range n.Data {
+				if unicode.IsSpace(r) {
+					continue
+				}
+				index, e := font.GlyphIndex(&lookup, r)
+				if e != nil || index == 0 || r > 0xffff {
+					return fmt.Errorf("built-in PDF font cannot render %U", r)
+				}
+			}
+			style := ""
+			if bold {
+				style += "B"
+			}
+			if italic {
+				style += "I"
+			}
+			pdfDoc.SetFont("Go", style, 12)
+			pdfDoc.Write(lineHt, n.Data)
+			return pdfDoc.Error()
+		}
+		block := false
+		if n.Type == html.ElementNode {
+			switch n.Data {
+			case "script", "style", "head":
+				return nil
+			case "b", "strong":
+				bold = true
+			case "em", "i":
+				italic = true
+			case "br", "hr":
+				pdfDoc.Ln(lineHt)
+			case "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6":
+				block = true
+			case "img":
+				return fmt.Errorf("built-in PDF cannot preserve images, use Pandoc with a PDF engine")
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			if err := render(child, bold, italic); err != nil {
+				return err
+			}
+		}
+		if block {
+			pdfDoc.Ln(lineHt)
+		}
+		return nil
+	}
+	if err := render(tree, false, false); err != nil {
+		return err
+	}
 
 	if err := pdfDoc.OutputFileAndClose(target); err != nil {
 		return fmt.Errorf("failed to create PDF: %w", err)
@@ -117,7 +185,7 @@ func writeHTMLAsPDF(target, content string) error {
 
 func (c *DocumentConverter) convertMarkdownToEPUB(ctx context.Context, src, target string) error {
 	// Read and convert markdown to HTML
-	source, err := os.ReadFile(src)
+	source, err := readDocument(ctx, src)
 	if err != nil {
 		return fmt.Errorf("failed to read markdown file: %w", err)
 	}

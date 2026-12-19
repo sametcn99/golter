@@ -14,10 +14,15 @@ else:
     from ptyprocess import PtyProcessUnicode as Terminal
 
 
-def smoke(binary, directory):
-    (directory / "sample.xml").write_text("<root><name>Golter</name></root>", encoding="utf8")
+def smoke(binary, directory, collision=False):
+    source = directory / "İstanbul-çığ.xml"
+    target = source.with_suffix(".json")
+    original = "<root><name>Golter Çağrı</name></root>"
+    source.write_text(original, encoding="utf8")
+    if collision:
+        target.write_text("existing", encoding="utf8")
     terminal = Terminal.spawn([str(binary)], cwd=str(directory),
-                              env=dict(os.environ, TERM="xterm-256color"), dimensions=(36, 120))
+                              env=dict(os.environ, TERM="xterm-256color", GOLTER_OFFLINE="1"), dimensions=(36, 120))
     chunks = Queue()
 
     def read_output():
@@ -53,16 +58,26 @@ def smoke(binary, directory):
         if os.name != "nt":
             terminal.write("\x1b]11;rgb:0000/0000/0000\x1b\\")
         expect("Select files to convert")
-        terminal.write("a")
+        # Select the XML source only, even when a previous output is present.
+        terminal.write("G")
+        terminal.write(" ")
         expect("1 documents selected")
         terminal.write("c")
         expect("Choose action")
         terminal.write("\r")
         expect("Select target format")
         terminal.write("\r")
-        expect("Successfully converted 1")
-        result = json.loads((directory / "sample.json").read_text(encoding="utf8"))
-        assert result == {"root": {"name": "Golter"}}, result
+        if collision:
+            expect("Review before conversion")
+            expect("output already exists")
+            terminal.write("\r")
+            expect("1 skipped")
+            assert target.read_text(encoding="utf8") == "existing"
+        else:
+            expect("Successfully converted 1")
+            result = json.loads(target.read_text(encoding="utf8"))
+            assert result == {"root": {"name": "Golter Çağrı"}}, result
+        assert source.read_text(encoding="utf8") == original
         terminal.write("\x1b")
         expect("Select files to convert")
         terminal.write("q")
@@ -81,3 +96,4 @@ def smoke(binary, directory):
 if __name__ == "__main__":
     with TemporaryDirectory() as workdir:
         smoke(Path(sys.argv[1]).resolve(), Path(workdir))
+        smoke(Path(sys.argv[1]).resolve(), Path(workdir), collision=True)

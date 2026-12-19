@@ -1,0 +1,31 @@
+name: Nightly conversion fuzzing
+on:
+  schedule:
+    - cron: "25 2 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: go1.24.4
+    steps:
+      - name: Check out the event commit
+        run: |
+          git init .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+      - name: Run bounded fuzz sessions
+        run: |
+          for target in XML Table EPUB; do
+            go test -run '^$' -parallel=1 -fuzz="^Fuzz$target$" -fuzztime=120s ./internal/converter
+          done
+      - name: Print reproducible failing inputs
+        if: failure()
+        run: |
+          if test -d internal/converter/testdata/fuzz; then
+            find internal/converter/testdata/fuzz -type f -print -exec base64 {} \;
+          fi

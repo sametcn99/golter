@@ -41,7 +41,8 @@ func TestCancelDuringImageRead(t *testing.T) {
 	cancel()
 	_, err = io.Copy(writer, input)
 	closeErr := writer.Close()
-	if err != nil || closeErr != nil {
+	// The reader can close its end immediately after cancellation.
+	if (err != nil && !errors.Is(err, unix.EPIPE)) || closeErr != nil {
 		t.Fatal(err, closeErr)
 	}
 	select {

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	epub "github.com/bmaupin/go-epub"
 	"github.com/xuri/excelize/v2"
 	"gopkg.in/yaml.v3"
 )
@@ -99,6 +100,7 @@ func (w failingCSV) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
 func (w failingCSV) Close() error { return w.closeErr }
 
 func TestCSVWriteErrors(t *testing.T) {
@@ -211,6 +213,7 @@ func TestFallbackPDF(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, src := range []string{md, book} {
+		pdf = src + ".pdf"
 		if err := d.Convert(t.Context(), src, pdf, Options{}); err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +241,26 @@ func TestAdvertisedEbookConversions(t *testing.T) {
 	pdfReader := requireTool(t, "pdftotext")
 	dir := t.TempDir()
 	book := filepath.Join(dir, "input.epub")
-	createTestEPUB(t, book)
+	const marker = "İstanbul"
+	const end = "Çağrı"
+	e := epub.NewEpub("Golter")
+	e.SetAuthor("Test")
+	for _, part := range []string{"<h1>Hello World</h1><p>" + marker + "</p>", "<p>" + end + "</p>"} {
+		if _, err := e.AddSection(part, "Part", "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Write(book); err != nil {
+		t.Fatal(err)
+	}
+	verify := func(t *testing.T, content string) {
+		t.Helper()
+		text := strings.Join(strings.Fields(content), " ")
+		if !strings.Contains(text, "Hello World") || !strings.Contains(text, marker) || strings.LastIndex(text, end) <= strings.Index(text, marker) {
+			t.Fatalf("missing or reordered text: %.500q", text)
+		}
+	}
+	m := DefaultManager()
 	d := &DocumentConverter{}
 	for _, ext := range []string{".epub", ".mobi", ".azw", ".azw3", ".fb2", ".md", ".html"} {
 		t.Run(ext, func(t *testing.T) {
@@ -247,9 +269,9 @@ func TestAdvertisedEbookConversions(t *testing.T) {
 			case ".epub":
 				src = book
 			case ".md":
-				put(t, src, "# Hello World")
+				put(t, src, "# Hello World\n\n"+marker+"\n\n"+end)
 			case ".html":
-				put(t, src, "<html><body><p>Hello World</p></body></html>")
+				put(t, src, "<html><head><meta charset=\"utf-8\"></head><body><p>Hello World</p><p>"+marker+"</p><p>"+end+"</p></body></html>")
 			default:
 				fixture := src
 				if ext == ".azw" {
@@ -269,29 +291,33 @@ func TestAdvertisedEbookConversions(t *testing.T) {
 			}
 			for _, target := range d.SupportedTargetFormats(ext) {
 				t.Run(target, func(t *testing.T) {
-					dst := filepath.Join(t.TempDir(), "output"+target)
-					if err := d.Convert(t.Context(), src, dst, Options{}); err != nil {
-						t.Fatal(err)
+					plan := m.PlanBatch(t.Context(), []string{src}, target, "")[0]
+					result := plan.Execute(t.Context())
+					if result.Err != nil || !result.Verified {
+						t.Fatalf("%+v", result)
 					}
+					dst := result.Destination
 					switch target {
 					case ".txt", ".md", ".html":
-						assertText(t, dst, "Hello World")
+						verify(t, readText(t, dst))
 					case ".pdf":
 						out, err := exec.Command(pdfReader, dst, "-").CombinedOutput()
-						if err != nil || !strings.Contains(strings.Join(strings.Fields(string(out)), " "), "Hello World") {
+						if err != nil {
 							t.Fatalf("PDF text %q: %v", out, err)
 						}
+						verify(t, string(out))
 					case ".docx":
 						out, err := exec.Command(requireTool(t, "pandoc"), dst, "-t", "plain").CombinedOutput()
-						if err != nil || !strings.Contains(string(out), "Hello World") {
+						if err != nil {
 							t.Fatalf("DOCX: %s, %v", out, err)
 						}
+						verify(t, string(out))
 					default:
-						txt := dst + ".txt"
+						txt := filepath.Join(t.TempDir(), "read-back.txt")
 						if out, err := exec.Command(calibre, dst, txt).CombinedOutput(); err != nil {
 							t.Fatalf("read back: %s (%v)", out, err)
 						}
-						assertText(t, txt, "Hello World")
+						verify(t, readText(t, txt))
 					}
 				})
 			}

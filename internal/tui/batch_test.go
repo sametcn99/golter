@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -154,6 +155,7 @@ func TestKeyboardBatch(t *testing.T) {
 				}
 			}
 			cmd := key(&m, tea.KeyEnter, "")
+			cmd = confirmPlan(t, &m, cmd)
 			defer m.cancelCtx()
 			messages := make(chan tea.Msg, 2)
 			for _, worker := range cmd().(tea.BatchMsg) {
@@ -214,9 +216,9 @@ func TestKeyboardBatch(t *testing.T) {
 }
 
 func TestCompressionAndCollisions(t *testing.T) {
-	jobs := planBatch([]string{"photo.jpg", "photo.webp"}, ".png")
+	jobs := converter.DefaultManager().PlanBatch(t.Context(), []string{"photo.jpg", "photo.webp"}, ".png", "")
 	for _, j := range jobs {
-		if j.err == nil || !strings.Contains(j.err.Error(), "multiple inputs") {
+		if j.Err == nil || !strings.Contains(j.Err.Error(), "multiple inputs") {
 			t.Fatal(j)
 		}
 	}
@@ -243,6 +245,7 @@ func TestCompressionAndCollisions(t *testing.T) {
 	}
 	key(&m, tea.KeyDown, "")
 	cmd := key(&m, tea.KeyEnter, "")
+	cmd = confirmPlan(t, &m, cmd)
 	next, _ := m.Update(cmd())
 	m = next.(Model)
 	if m.state != StateDone || m.err != nil {
@@ -269,5 +272,126 @@ func TestDefaultDirectory(t *testing.T) {
 	}
 	if m.selector.list.FilterState() != list.Unfiltered {
 		t.Fatal("unexpected filter")
+	}
+}
+
+func confirmPlan(t *testing.T, m *Model, cmd tea.Cmd) tea.Cmd {
+	t.Helper()
+	if m.state != StatePlanning || cmd == nil {
+		t.Fatal("missing preflight", m.state)
+	}
+	model, run := m.Update(cmd())
+	*m = model.(Model)
+	if m.state == StateReview {
+		if !strings.Contains(m.View(), "Review before conversion") {
+			t.Fatal(m.View())
+		}
+		run = key(m, tea.KeyEnter, "")
+	}
+	if m.state != StateConverting || run == nil {
+		t.Fatal("missing batch", m.state)
+	}
+	return run
+}
+
+func TestBatchBudgetAndCancellation(t *testing.T) {
+	for _, n := range []int{1, 4, 20} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			dir := t.TempDir()
+			files := make([]string, n)
+			for i := range files {
+				files[i] = filepath.Join(dir, fmt.Sprintf("input-%d.xml", i))
+				if err := os.WriteFile(files[i], []byte("<root>İstanbul</root>"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := NewModel(dir)
+			m.selectedFiles = files
+			model, cmd := m.prepare("")
+			m = model.(Model)
+			m.cancelCtx()
+			started := time.Now()
+			model, cmd = m.Update(cmd())
+			m = model.(Model)
+			var workers []tea.Cmd
+			if n == 1 {
+				workers = []tea.Cmd{cmd}
+			} else {
+				workers = cmd().(tea.BatchMsg)
+			}
+			if len(workers) > 4 {
+				t.Fatal("worker budget exceeded")
+			}
+			for _, worker := range workers {
+				model, cmd = m.Update(worker())
+				m = model.(Model)
+				if cmd != nil {
+					t.Error("scheduled another worker after cancel")
+				}
+			}
+			if m.state != StateDone || m.progressCurrent != n || len(m.results) != n {
+				t.Fatal(m.state, m.progressCurrent)
+			}
+			for _, r := range m.results {
+				if r.Status != converter.Cancelled {
+					t.Fatal(r)
+				}
+			}
+			entries, err := os.ReadDir(dir)
+			if err != nil || len(entries) != n {
+				t.Fatal(entries, err)
+			}
+			if time.Since(started) > time.Second {
+				t.Error("slow cancellation")
+			}
+			t.Logf("files=%d workers=%d cancel=%s", n, len(workers), time.Since(started))
+		})
+	}
+}
+
+func TestPlanReviewBack(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "a.md")
+	if err := os.WriteFile(src, []byte("hello"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := NewModel(dir)
+	m.selectedFiles = []string{src}
+	model, cmd := m.chooseProfile(".html")
+	m = model.(Model)
+	model, _ = m.Update(cmd())
+	m = model.(Model)
+	if m.state != StateReview || !strings.Contains(m.View(), "styling") {
+		t.Fatal(m.View())
+	}
+	key(&m, tea.KeyEsc, "")
+	if m.cancelCtx != nil || m.state != StateSelectingAction {
+		t.Fatal("review did not release plan")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "a.html")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestProfileChoices(t *testing.T) {
+	m := NewModel(t.TempDir())
+	m.selectedFiles = []string{"test.flac"}
+	model, _ := m.chooseProfile(".wav")
+	m = model.(Model)
+	if m.state != StateSelectingQuality || !strings.Contains(m.View(), "Preserve") {
+		t.Fatal(m.View())
+	}
+	key(&m, tea.KeyDown, "")
+	before := m.wav
+	key(&m, tea.KeyRight, "")
+	if m.wav == before || !strings.Contains(m.View(), m.wav.String()) {
+		t.Fatal(m.View())
+	}
+	key(&m, tea.KeyLeft, "")
+	if m.wav != before {
+		t.Fatal(m.wav)
+	}
+	if converter.Profiles(".pdf") != nil || converter.Profiles(".gif") != nil {
+		t.Fatal("unexpected profile")
 	}
 }

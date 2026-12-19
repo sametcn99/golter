@@ -20,7 +20,8 @@ type Model struct {
 	selectedFiles   []string
 	targetFormats   []string
 	actionOptions   []string
-	qualityOptions  []string
+	qualityOptions  []converter.Profile
+	wav             converter.WAVSettings
 	cursor          int
 	spinner         spinner.Model
 	progress        progress.Model
@@ -40,19 +41,16 @@ type Model struct {
 	updateAvailable bool
 	cancelCtx       context.CancelFunc
 	batchCtx        context.Context
-	results         []conversionResult
+	results         []converter.Result
+	plans           []converter.Plan
+	scroll          int
 	nextIndex       int
-	quality         string
+	target          string
 }
 
 // NewModel creates a new Model with initial configuration
 func NewModel(initialPath string) Model {
-	mgr := converter.NewManager()
-	mgr.Register(&converter.ImageConverter{})
-	mgr.Register(&converter.VideoConverter{})
-	mgr.Register(&converter.DocumentConverter{})
-	mgr.Register(&converter.DocDataConverter{})
-	mgr.Register(&converter.AudioConverter{})
+	mgr := converter.DefaultManager()
 
 	if abs, err := filepath.Abs(initialPath); err == nil {
 		initialPath = abs
@@ -84,16 +82,7 @@ func NewModel(initialPath string) Model {
 		spinner:  sp,
 		progress: p,
 		manager:  mgr,
-		actionOptions: []string{
-			iconConvert + "  Convert Format",
-			iconCompress + "  Compress Files",
-		},
-		qualityOptions: []string{
-			"✨ High Quality   (Best visual quality, larger files)",
-			"⚖️  Balanced      (Good quality, moderate size)",
-			"📦 Compact        (Smaller files, reduced quality)",
-		},
-		width:  80,
-		height: 24,
+		width:    80,
+		height:   24,
 	}
 }

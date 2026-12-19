@@ -2,9 +2,7 @@ package converter
 
 import (
 	"context"
-	"fmt"
-	"os/exec"
-	"runtime"
+	"path/filepath"
 	"strings"
 )
 
@@ -15,47 +13,35 @@ func (c *VideoConverter) Name() string {
 	return "Video Converter (ffmpeg)"
 }
 
-func (c *VideoConverter) isSupported(ext string) bool {
-	ext = strings.ToLower(ext)
-	return ext == ".mp4" || ext == ".avi" || ext == ".mkv" || ext == ".webm" || ext == ".gif" || ext == ".mov"
-}
-
-func (c *VideoConverter) CanConvert(srcExt, targetExt string) bool {
-	return c.isSupported(srcExt) && c.isSupported(targetExt)
-}
-
-func (c *VideoConverter) SupportedSourceExtensions() []string {
-	return []string{".mp4", ".avi", ".mkv", ".webm", ".gif", ".mov"}
-}
-
-func (c *VideoConverter) SupportedTargetFormats(srcExt string) []string {
-	if !c.isSupported(srcExt) {
-		return nil
-	}
-	return []string{".mp4", ".avi", ".mkv", ".webm", ".gif", ".mov"}
-}
-
+func (c *VideoConverter) SupportedSourceExtensions() []string        { return sources(Video) }
+func (c *VideoConverter) SupportedTargetFormats(src string) []string { return targets(Video, src) }
+func (c *VideoConverter) CanConvert(src, dst string) bool            { return supports(Video, src, dst) }
 func (c *VideoConverter) Convert(ctx context.Context, src, target string, opts Options) error {
-	// Check if ffmpeg is installed
-	_, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return fmt.Errorf("ffmpeg not found: please install ffmpeg to convert videos (https://ffmpeg.org)")
-	}
+	return ConvertNew(ctx, c, src, target, opts)
+}
 
+func (c *VideoConverter) encode(ctx context.Context, src, target string, opts Options) error {
+	m := opts.media
+	ext := normalizeExt(filepath.Ext(target))
 	// Parse quality setting
 	quality := parseVideoQuality(opts)
 
 	// Build ffmpeg arguments
 	args := buildFFmpegArgs(src, target, quality)
 
-	// Execute ffmpeg
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("ffmpeg conversion failed: %w\nOutput: %s", err, string(output))
+	if ext == ".webm" {
+		in := m.Video[0]
+		if in.hasAlpha() || normalizeExt(filepath.Ext(src)) == ".gif" {
+			args = append(args[:len(args)-1], "-pix_fmt", "yuva420p", "-auto-alt-ref", "0", target)
+		} else if !strings.Contains(in.PixelFormat, "10") && !strings.Contains(in.PixelFormat, "12") {
+			args = append(args[:len(args)-1], "-pix_fmt", "yuv420p", target)
+		}
+		if in.Codec == "vp9" && in.hasAlpha() {
+			args = append([]string{"-c:v", "libvpx-vp9"}, args...)
+		}
 	}
-
-	return nil
+	_, err := runTool(ctx, 0, "ffmpeg", args...)
+	return err
 }
 
 // videoQuality holds encoding parameters
@@ -73,24 +59,20 @@ func parseVideoQuality(opts Options) videoQuality {
 		audioBr: "192k",   // Default audio bitrate
 	}
 
-	qualityStr := opts.Quality
-	if qualityStr != "" {
-		switch {
-		case strings.Contains(qualityStr, "High"):
-			q.crf = "18"
-			q.preset = "slow"
-			q.audioBr = "256k"
-		case strings.Contains(qualityStr, "Balanced"), strings.Contains(qualityStr, "Medium"):
-			q.crf = "23"
-			q.preset = "medium"
-			q.audioBr = "192k"
-		case strings.Contains(qualityStr, "Compact"), strings.Contains(qualityStr, "Low"):
-			q.crf = "28"
-			q.preset = "fast"
-			q.audioBr = "128k"
-		}
+	switch opts.profile() {
+	case High:
+		q.crf = "18"
+		q.preset = "slow"
+		q.audioBr = "256k"
+	case Balanced:
+		q.crf = "23"
+		q.preset = "medium"
+		q.audioBr = "192k"
+	case Compact:
+		q.crf = "28"
+		q.preset = "fast"
+		q.audioBr = "128k"
 	}
-
 	return q
 }
 
@@ -100,14 +82,17 @@ func buildFFmpegArgs(src, target string, quality videoQuality) []string {
 
 	// Base arguments: input, overwrite, hide banner
 	args := []string{
-		"-y",
+		"-n", "-nostdin", "-xerror", "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1",
 		"-hide_banner",
 		"-loglevel", "error",
 		"-i", src,
 	}
 
-	// Use hardware acceleration if available
-	args = append(args, "-threads", fmt.Sprintf("%d", runtime.NumCPU()))
+	args = append(args, "-map", "0:V:0")
+	if !strings.HasSuffix(targetLower, ".gif") {
+		args = append(args, "-map", "0:a?")
+	}
+	args = append(args, "-threads", "1")
 
 	// Format-specific encoding
 	switch {
@@ -142,7 +127,7 @@ func buildFFmpegArgs(src, target string, quality videoQuality) []string {
 	case strings.HasSuffix(targetLower, ".mkv"):
 		// H.265/HEVC for MKV (better compression)
 		args = append(args,
-			"-c:v", "libx265",
+			"-c:v", "libx265", "-x265-params", "pools=none:frame-threads=1",
 			"-pix_fmt", "yuv420p",
 			"-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
 			"-crf", quality.crf,
@@ -185,6 +170,19 @@ func buildFFmpegArgs(src, target string, quality videoQuality) []string {
 		args = append(args,
 			"-crf", quality.crf,
 		)
+	}
+
+	// GIF delays use hundredths of a second. Avoid rounding them to the
+	// guessed frame rate. B-frame reordering in MOV/MP4 also substitutes
+	// the first frame's delay for the last one.
+	if strings.EqualFold(filepath.Ext(src), ".gif") {
+		switch normalizeExt(filepath.Ext(target)) {
+		case ".mp4", ".mov":
+			args = append(args, "-bf", "0")
+			fallthrough
+		case ".webm", ".mkv":
+			args = append(args, "-fps_mode", "passthrough", "-enc_time_base:v", "1:100")
+		}
 	}
 
 	// Add output file

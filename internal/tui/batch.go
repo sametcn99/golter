@@ -2,11 +2,8 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -39,87 +36,89 @@ func selectionOptions(files []string, manager *converter.Manager) (targets, acti
 	return
 }
 
-func outputPath(file, target string) string {
-	ext := filepath.Ext(file)
-	stem := strings.TrimSuffix(file, ext)
-	if target == "" {
-		return stem + "_compressed" + ext
+func (m Model) chooseProfile(target string) (tea.Model, tea.Cmd) {
+	m.target = target
+	m.qualityOptions = converter.CommonProfiles(m.selectedFiles, target)
+	m.wav = converter.WAVSettings{Rate: 48000, Bits: 24}
+	if len(m.qualityOptions) == 1 {
+		return m.prepare(m.qualityOptions[0])
 	}
-	if strings.EqualFold(ext, target) {
-		return stem + "_converted" + target
+	if len(m.qualityOptions) == 0 {
+		return m.prepare("")
 	}
-	return stem + target
+	m.state = StateSelectingQuality
+	m.cursor = 0
+	return m, nil
 }
 
-func destinationKey(path string) string {
-	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-		return strings.ToLower(filepath.Clean(path))
-	}
-	return filepath.Clean(path)
-}
-
-func planBatch(files []string, target string) []conversionResult {
-	jobs := make([]conversionResult, len(files))
-	counts := make(map[string]int, len(files))
-	for i, file := range files {
-		dst := outputPath(file, target)
-		jobs[i] = conversionResult{path: file, outputPath: dst}
-		counts[destinationKey(dst)]++
-	}
-	for i := range jobs {
-		job := &jobs[i]
-		if counts[destinationKey(job.outputPath)] > 1 {
-			job.err = fmt.Errorf("multiple inputs target %s", job.outputPath)
-			continue
+func (m Model) prepare(profile converter.Profile) (tea.Model, tea.Cmd) {
+	m.state = StatePlanning
+	m.scroll = 0
+	m.currentStatus = "Checking inputs and dependencies..."
+	m.batchCtx, m.cancelCtx = context.WithCancel(context.Background())
+	return m, func() tea.Msg {
+		plans := m.manager.PlanBatch(m.batchCtx, m.selectedFiles, m.target, profile)
+		if profile == converter.Custom {
+			for i := range plans {
+				plans[i].WAV = m.wav
+			}
 		}
-		_, err := os.Lstat(job.outputPath)
-		switch {
-		case err == nil:
-			job.err = fmt.Errorf("output already exists: %s", job.outputPath)
-		case !errors.Is(err, os.ErrNotExist):
-			job.err = err
-		}
+		return planned(plans)
 	}
-	return jobs
 }
 
-func (m Model) startBatch(target, quality string) (tea.Model, tea.Cmd) {
+func (m Model) startBatch() (tea.Model, tea.Cmd) {
 	m.state = StateConverting
 	m.startTime = time.Now()
-	m.currentStatus = "Starting conversion..."
+	m.currentStatus = "Converting files..."
 	m.currentFile = ""
-	m.quality = quality
 	m.progressCurrent = 0
-	m.progressTotal = len(m.selectedFiles)
-	m.batchCtx, m.cancelCtx = context.WithCancel(context.Background())
-	m.results = planBatch(m.selectedFiles, target)
+	m.progressTotal = len(m.plans)
+	m.results = make([]converter.Result, len(m.plans))
 	m.nextIndex = 0
+	slots := converter.BatchSlots(m.plans)
 	var cmds []tea.Cmd
-	for range min(4, len(m.results)) {
+	for range min(slots, len(m.plans)) {
 		cmds = append(cmds, m.nextFile())
 	}
 	return m, tea.Batch(cmds...)
 }
 
-// Bubble Tea schedules another file only after a worker reports completion.
 func (m *Model) nextFile() tea.Cmd {
-	if m.nextIndex == len(m.results) {
+	if m.nextIndex >= len(m.plans) {
 		return nil
 	}
 	index := m.nextIndex
 	m.nextIndex++
-	job := m.results[index]
-	ctx, manager, quality := m.batchCtx, m.manager, m.quality
-	return func() tea.Msg {
-		started := time.Now()
-		if job.err == nil {
-			conv, err := manager.FindConverter(filepath.Ext(job.path), filepath.Ext(job.outputPath))
-			if err == nil {
-				err = converter.ConvertNew(ctx, conv, job.path, job.outputPath, converter.Options{Quality: quality})
-			}
-			job.err = err
+	job, ctx := m.plans[index], m.batchCtx
+	return func() tea.Msg { return fileFinished{index, job.Execute(ctx)} }
+}
+
+func (m *Model) finish(b batchResult) {
+	m.state = StateDone
+	m.scroll = 0
+	counts := map[converter.Status]int{}
+	var lines []string
+	for _, r := range b.results {
+		counts[r.Status]++
+		name := filepath.Base(r.Source)
+		if r.Err != nil {
+			lines = append(lines, fmt.Sprintf("%s · %s · %s", name, r.Status, r.Err))
+			continue
 		}
-		job.duration = time.Since(started)
-		return fileFinished{index, job}
+		lines = append(lines, fmt.Sprintf("%s → %s · %s · %s · %s → %s (%+d B) · %s", name, filepath.Base(r.Destination), r.Engine, r.Status, FormatSize(r.InputSize), FormatSize(r.OutputSize), r.OutputSize-r.InputSize, formatDuration(r.Duration)))
+		for _, warning := range r.Warnings {
+			lines = append(lines, "  "+warning)
+		}
+	}
+	n := counts[converter.Success] + counts[converter.Warning]
+	title := fmt.Sprintf("Converted %d/%d files in %s", n, len(b.results), formatDuration(b.duration))
+	if counts[converter.Success] == len(b.results) {
+		title = fmt.Sprintf("Successfully converted %d files in %s", n, formatDuration(b.duration))
+	}
+	m.output = fmt.Sprintf("%s\n%d OK · %d warnings · %d skipped · %d cancelled · %d failed\n\n%s", title, counts[converter.Success], counts[converter.Warning], counts[converter.Skipped], counts[converter.Cancelled], counts[converter.Failed], strings.Join(lines, "\n"))
+	m.err = nil
+	if n == 0 {
+		m.err = fmt.Errorf("%s", m.output)
 	}
 }

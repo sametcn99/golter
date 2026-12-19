@@ -1,19 +1,20 @@
 package tui
 
 import (
-	"fmt"
-	"path/filepath"
-	"strings"
+	"os"
 	"time"
-
-	"github.com/sametcn99/golter/internal/version"
 
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/sametcn99/golter/internal/converter"
+	"github.com/sametcn99/golter/internal/version"
 )
 
 func (m Model) Init() tea.Cmd {
+	if os.Getenv("GOLTER_OFFLINE") == "1" {
+		return m.spinner.Tick
+	}
 	return tea.Batch(
 		m.spinner.Tick,
 		checkUpdatesCmd,
@@ -48,6 +49,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.state == StateQuitting {
 			switch msg.String() {
 			case "y", "Y", "enter":
+				if m.cancelCtx != nil {
+					m.cancelCtx()
+				}
 				m.quitting = true
 				return m, tea.Quit
 			case "n", "N", "esc":
@@ -57,6 +61,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 
+		if m.state == StateReview || m.state == StateDone {
+			switch msg.String() {
+			case "up", "k":
+				m.scroll = max(0, m.scroll-1)
+				return m, nil
+			case "down", "j":
+				m.scroll = min(m.scroll+1, m.maxScroll())
+				return m, nil
+			}
+		}
+		if m.state == StateReview && msg.String() == "enter" {
+			return m.startBatch()
+		}
 		// Universal back handling
 		if msg.String() == "esc" || msg.String() == "backspace" {
 			switch m.state {
@@ -68,8 +85,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.state = StateSelectingAction
 				m.cursor = 0
 				return m, nil
-			case StateSelectingQuality:
+			case StateReview:
+				m.cancelCtx()
+				m.cancelCtx = nil
+				m.batchCtx = nil
+				m.plans = nil
 				m.state = StateSelectingAction
+				m.cursor = 0
+				return m, nil
+			case StateSelectingQuality:
+				if m.target != "" {
+					m.state = StateSelectingFormat
+				} else {
+					m.state = StateSelectingAction
+				}
 				m.cursor = 0
 				return m, nil
 			case StateDone:
@@ -85,7 +114,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Quit handling
-		if m.state != StateConverting {
+		if m.state != StateConverting && m.state != StatePlanning {
 			switch msg.String() {
 			case "ctrl+c", "q":
 				m.previousState = m.state
@@ -102,10 +131,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+	case planned:
+		m.plans = msg
+		if m.batchCtx.Err() == nil {
+			for _, p := range msg {
+				if p.Err != nil || len(p.Warnings) > 0 {
+					m.state = StateReview
+					return m, nil
+				}
+			}
+		}
+		return m.startBatch()
 	case fileFinished:
 		m.results[msg.index] = msg.result
 		m.progressCurrent++
-		m.currentFile = msg.result.path
+		m.currentFile = msg.result.Source
+		if m.batchCtx.Err() != nil {
+			for m.nextIndex < len(m.plans) {
+				i := m.nextIndex
+				m.results[i] = m.plans[i].Execute(m.batchCtx)
+				m.progressCurrent++
+				m.nextIndex++
+			}
+		}
 		if m.batchCtx.Err() == nil {
 			m.currentStatus = "Converting files..."
 		}
@@ -120,52 +168,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case batchResult:
-		m.state = StateDone
-		// Aggregate results
-		successCount := 0
-		var errs []string
-		var successFiles []string
-
-		for _, res := range msg.results {
-			if res.err != nil {
-				errs = append(errs, fmt.Sprintf("  %s %s: %v", iconError, filepath.Base(res.path), res.err))
-			} else {
-				successCount++
-				durationStr := ""
-				if res.duration > 0 {
-					durationStr = fmt.Sprintf(" (%s)", formatDuration(res.duration))
-				}
-				successFiles = append(successFiles, fmt.Sprintf("  %s %s %s %s%s",
-					iconSuccess,
-					filepath.Base(res.path),
-					iconArrowRight,
-					filepath.Base(res.outputPath),
-					durationStr,
-				))
-			}
-		}
-
-		totalDuration := formatDuration(msg.duration)
-
-		if len(errs) > 0 && successCount > 0 {
-			// Partial success
-			m.output = fmt.Sprintf("Converted %d/%d files in %s\n\n%s\n\nErrors:\n%s",
-				successCount,
-				len(msg.results),
-				totalDuration,
-				strings.Join(successFiles, "\n"),
-				strings.Join(errs, "\n"),
-			)
-		} else if len(errs) > 0 {
-			// All failed
-			m.err = fmt.Errorf("All conversions failed:\n%s", strings.Join(errs, "\n"))
-		} else {
-			// All success
-			m.output = fmt.Sprintf("Successfully converted %d files in %s\n\n%s",
-				successCount, totalDuration,
-				strings.Join(successFiles, "\n"),
-			)
-		}
+		m.finish(msg)
 		return m, nil
 
 	case spinner.TickMsg:
@@ -217,20 +220,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if len(m.actionOptions) == 0 {
 					return m, nil
 				}
-				selectedAction := m.actionOptions[m.cursor]
-
-				if strings.Contains(selectedAction, "Convert Format") {
+				if len(m.targetFormats) > 0 && m.cursor == 0 {
 					m.state = StateSelectingFormat
 					m.cursor = 0
-				} else {
-					// Compress Files - keep original format
-					m.state = StateSelectingQuality
-					m.cursor = 0
+					return m, nil
 				}
-				return m, nil
+				return m.chooseProfile("")
 			}
 		}
-
 	case StateSelectingFormat:
 		if keyMsg, ok := msg.(tea.KeyMsg); ok {
 			switch keyMsg.String() {
@@ -243,7 +240,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.cursor++
 				}
 			case "enter":
-				return m.startBatch(m.targetFormats[m.cursor], "High")
+				return m.chooseProfile(m.targetFormats[m.cursor])
 			}
 		}
 
@@ -258,8 +255,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.cursor < len(m.qualityOptions)-1 {
 					m.cursor++
 				}
+			case "left", "right":
+				if m.qualityOptions[m.cursor] == converter.Custom {
+					m.wav = m.wav.Next(keyMsg.String() == "right")
+				}
 			case "enter":
-				return m.startBatch("", m.qualityOptions[m.cursor])
+				return m.prepare(m.qualityOptions[m.cursor])
 			}
 		}
 

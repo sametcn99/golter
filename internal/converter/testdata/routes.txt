@@ -1,0 +1,32 @@
+.aac .aac .flac .m4a .mp3 .ogg .wav
+.avi .avi .gif .mkv .mov .mp4 .webm
+.azw .azw3 .epub .fb2 .html .md .mobi .pdf .txt
+.azw3 .epub .fb2 .html .md .mobi .pdf .txt
+.csv .json .xlsx
+.docx .html .md .txt
+.epub .azw3 .fb2 .html .md .mobi .pdf .txt
+.fb2 .azw3 .epub .html .md .mobi .pdf .txt
+.flac .aac .flac .m4a .mp3 .ogg .wav
+.gif .avi .gif .mkv .mov .mp4 .webm
+.html .azw3 .docx .epub .fb2 .md .mobi
+.jpeg .jpg .png .webp
+.jpg .jpg .png .webp
+.json .csv .xlsx .xml .yaml .yml
+.m4a .aac .flac .m4a .mp3 .ogg .wav
+.md .azw3 .docx .epub .fb2 .html .mobi .pdf
+.mkv .avi .gif .mkv .mov .mp4 .webm
+.mobi .azw3 .epub .fb2 .html .md .pdf .txt
+.mov .avi .gif .mkv .mov .mp4 .webm
+.mp3 .aac .flac .m4a .mp3 .ogg .wav
+.mp4 .avi .gif .mkv .mov .mp4 .webm
+.ogg .aac .flac .m4a .mp3 .ogg .wav
+.pdf .md .pdf
+.png .jpg .png .webp
+.toml .yaml .yml
+.wav .aac .flac .m4a .mp3 .ogg .wav
+.webm .avi .gif .mkv .mov .mp4 .webm
+.webp .jpg .png .webp
+.xlsx .csv .json
+.xml .json
+.yaml .json .toml
+.yml .json .toml

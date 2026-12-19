@@ -201,8 +201,8 @@ func TestGetPNGCompressionLevel(t *testing.T) {
 		quality int
 		want    png.CompressionLevel
 	}{
-		{95, png.NoCompression},
-		{90, png.NoCompression},
+		{95, png.DefaultCompression},
+		{90, png.DefaultCompression},
 		{80, png.DefaultCompression},
 		{70, png.DefaultCompression},
 		{60, png.BestCompression},
@@ -212,6 +212,66 @@ func TestGetPNGCompressionLevel(t *testing.T) {
 	for _, tt := range tests {
 		if got := getPNGCompressionLevel(tt.quality); got != tt.want {
 			t.Errorf("getPNGCompressionLevel(%v) = %v, want %v", tt.quality, got, tt.want)
+		}
+	}
+}
+
+func TestImagePrecisionAndProfiles(t *testing.T) {
+	dir := t.TempDir()
+	img := image.NewNRGBA64(image.Rect(0, 0, 256, 256))
+	img.SetNRGBA64(5, 7, color.NRGBA64{R: 12345, G: 54321, B: 257, A: 32423})
+	src := filepath.Join(dir, "original.png")
+	f, e := os.Create(src)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Profile{Fast, Balanced, Maximum} {
+		dst := filepath.Join(dir, string(p)+".png")
+		if err := (&ImageConverter{}).Convert(t.Context(), src, dst, Options{Profile: p}); err != nil {
+			t.Fatal(err)
+		}
+		result := decodeImage(t, dst)
+		if color.NRGBA64Model.Convert(result.At(5, 7)) != img.At(5, 7) {
+			t.Fatalf("%s changed a 16-bit pixel", p)
+		}
+		if info, e := os.Stat(dst); e != nil || info.Size() > 16<<10 {
+			t.Fatalf("%s compression ineffective", p)
+		}
+	}
+	// A high quality gradient must remain close after lossy JPEG encoding.
+	gradient := image.NewGray(image.Rect(0, 0, 256, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 256; x++ {
+			gradient.SetGray(x, y, color.Gray{Y: uint8(x)})
+		}
+	}
+	file := filepath.Join(dir, "gradient.png")
+	f, e = os.Create(file)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err := png.Encode(f, gradient); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p := DefaultManager().PlanBatch(t.Context(), []string{file}, ".jpg", High)[0]
+	r := p.Execute(t.Context())
+	if r.Status != Warning {
+		t.Fatal(r)
+	}
+	out := decodeImage(t, r.Destination)
+	for x := 0; x < 256; x++ {
+		v := int(color.GrayModel.Convert(out.At(x, 20)).(color.Gray).Y)
+		if v-x > 3 || x-v > 3 {
+			t.Fatalf("%d → %d", x, v)
 		}
 	}
 }

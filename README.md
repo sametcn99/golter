@@ -32,7 +32,7 @@ Terminal-based file converter built with Go. It provides a modern, user-friendly
 - **Document Conversion:** Support for PDF, Markdown, HTML, EPUB, and doc data conversions (JSON/YAML/XML/TOML/CSV/Excel).
 - **Keyboard Navigation:** Full keyboard support with Vim-like keybindings (`j`/`k`, `h`/`l`).
 - **Cross-Platform:** Works on Linux, macOS, and Windows.
-- **Compression Options:** Choose from High, Balanced, or Compact quality levels.
+- **Compression Options:** Choose encoding profiles supported by the selected targets.
 - **Real-time Progress:** Visual progress indicators during conversion.
 - **Smart File Selection:** Only files of the same type can be selected together for consistent conversions.
 
@@ -46,9 +46,9 @@ Terminal-based file converter built with Go. It provides a modern, user-friendly
 
 **Features:**
 
-- Quality-based compression (92% High, 75% Balanced, 55% Compact)
-- Lossless 8-bit WebP with alpha at High quality
-- Optimized PNG compression levels
+- JPEG encoding at High (92), Balanced (75) and Compact (55) settings
+- Lossless 8-bit WebP with alpha via the Lossless profile
+- Lossless PNG compression at Fast, Balanced or Maximum effort
 
 ### Videos
 
@@ -61,7 +61,7 @@ Terminal-based file converter built with Go. It provides a modern, user-friendly
 - H.264 for MP4 and H.265 for MKV. MKV uses opaque YUV 4:2:0 and pads odd dimensions to even sizes
 - VP9 encoding for WebM
 - Optimized GIF creation with palette generation
-- Multi-threaded encoding
+- Single heavy job with a bounded software encoding budget
 - Fast-start enabled for MP4 streaming
 
 ### Audio
@@ -76,7 +76,7 @@ Terminal-based file converter built with Go. It provides a modern, user-friendly
 - FLAC lossless encoding at the input sample rate
 - Vorbis encoding for OGG
 
-> **Note:** Video and audio conversion requires `ffmpeg`. Ebook conversions beyond EPUB require Calibre's `ebook-convert`. DOCX conversions require Pandoc.
+> **Note:** Video and audio conversion requires both `ffmpeg` and `ffprobe`. Ebook conversions beyond EPUB require Calibre's `ebook-convert`. DOCX conversions require Pandoc.
 
 ### Documents
 
@@ -106,17 +106,42 @@ AZW is an input format. Use AZW3 for Kindle output. For Excel 97–2003 workbook
 - PDF compression/optimization
 - CSV to Excel conversion with styled headers and auto-fit columns
 - Excel to CSV export (exports first sheet)
-- JSON ↔ YAML conversion (preserves nested data)
-- JSON ↔ XML conversion with automatic root wrapping
-- JSON ↔ CSV / Excel (first sheet) conversions
+- JSON ↔ YAML conversion for single documents with string keys
+- JSON ↔ XML conversion for supported element and attribute structures
+- JSON ↔ CSV / Excel (first sheet) with explicit text cell semantics
 - YAML ↔ TOML conversion
+
+## Conversion guarantees and limits
+
+The [approved route list](internal/converter/testdata/routes.txt) contains 154 directed menu choices for 32 source extensions. Each line gives a source followed by its targets. The image menu uses `.jpg` for both JPEG names. Seventeen source extensions support same-format processing, including `.jpeg`.
+
+Golter checks available tools, supported profiles and destination conflicts before a batch starts. A review appears for warnings, errors or skips. Press Enter to continue with eligible files or Esc to go back. Use ↑ and ↓ to scroll the review and results. The final screen distinguishes successes, warnings, skips, cancellations and failures, with the selected engine, elapsed time and byte difference. A compressed file may be larger than the source.
+
+Each conversion writes into a private directory beside its destination. Golter checks the output before publishing it with a no-replace operation. Cancellation stops queued work and waits for active jobs. A completed file stays published if a later job fails. One heavy job runs at a time. Small structured documents can use up to four slots.
+
+| Target or source | Behavior |
+|---|---|
+| PNG / FLAC | Fast, Balanced and Maximum control encoding effort. Samples remain lossless for supported precision. |
+| JPEG / WebP | JPEG discards transparency. WebP offers Lossless, Balanced and Compact for 8-bit samples. JPEG, PNG and WebP apply all eight EXIF orientations to pixels and preserve RGB ICC profiles. Other EXIF metadata is stripped. Unsupported non-RGB profiles, APNG and animated WebP are rejected. |
+| WAV | Preserve keeps the source sample rate and chooses a suitable PCM depth. Unsupported reductions fail validation. Choose Custom and use ← and → to select a PCM rate and bit depth. |
+| Audio / video | High, Balanced and Compact are lossy profiles. Golter maps the first video stream and all audio tracks explicitly, checks codec, duration, dimensions and audio count, and omits subtitle, cover and attachment streams. GIF uses 480 px width at 15 fps without audio. WebM uses VP9 with an explicit alpha format for GIF input. GIF to MP4, MOV, MKV and WebM uses centisecond timestamps. AVI timing can change. AVI and MP3 refuse audio with more than two channels before encoding. |
+| PDF | PDF to PDF runs structural optimization. Markdown uses Pandoc when its default PDF engine is available, otherwise basic embedded fonts and layout. The built-in writer rejects embedded images. PDF to Markdown extracts text only. Scanned pages need OCR. |
+| EPUB | Chapters follow the reading order. Missing sections, unreadable content and unsupported multiple renditions fail conversion. External assets and styling may not survive text exports. |
+| JSON / YAML / TOML | Duplicate JSON keys, extra documents, unsupported YAML tags, aliases and non-string keys are rejected. Decimal JSON numbers retain their spelling on supported YAML round trips. YAML timestamps export as strings. TOML numbers use signed 64-bit integers and floating-point decimals. Null is rejected for TOML. |
+| XML | One root. Attributes use `-name`, attributed text uses `#text`, repeated adjacent children become arrays. Values return as strings. Arrays and multi-key objects can gain a wrapper. Namespaces, mixed content, null and unsupported names are rejected. |
+| CSV / XLSX | Strict UTF-8 CSV with optional leading BOM, quoted fields and consistent widths. Embedded CRLF is normalized to LF. Only the first worksheet is exported. Formulas and styles become displayed values. JSON table rows need consistent keys with no nulls. Cells become text. Nested JSON cells remain serialized strings. Oversized cells fail before writing. |
+
+Tree-based text inputs and EPUB reading-order data have a 64 MiB limit. JSON, XML and YAML nesting is limited to 128 levels. Image headers have an 8 MiB read budget and decoded images are capped at 64 million pixels. CSV, workbook and JSON-to-table paths iterate rows. A top-level JSON array can exceed 64 MiB when exported to CSV or XLSX. Each JSON record still has a 64 MiB limit. Columns are sorted by key and every row must match the first record. The runtime checks focus on structure. CI additionally compares decoded content and uses independent readers.
+
+Set `GOLTER_OFFLINE=1` to skip the GitHub update check. External converters run locally and may have their own settings for linked resources.
 
 ## Installation
 
 ### Prerequisites
 
 - **Go 1.24.4+** and a C compiler for CGO (WebP). On Windows, use a GCC toolchain compatible with Go, such as MinGW-w64.
-- **ffmpeg** (required for video/audio conversion)
+- **ffmpeg and ffprobe** (required for video/audio conversion)
+- **Poppler pdftotext** (recommended for PDF text extraction, required for composite Unicode fonts)
 - **Calibre (ebook-convert)** (required for ebook conversions beyond EPUB)
 - **Pandoc** (required for DOCX conversions)
 
@@ -270,7 +295,22 @@ GOLTER_REQUIRE_TOOLS=1 QT_QPA_PLATFORM=offscreen go test -race -json -count=1 -c
 python3 tests/coverage_summary.py test-results.jsonl coverage.out
 ```
 
-The strict run fails on missing tools or failed fixture generation. The summary checks every expected media conversion and quality combination. The release workflow also drives the built executable through a native terminal on each platform, converts an XML file and reads back the JSON values.
+The strict run fails on missing tools or failed fixture generation. The summary checks the independent route snapshot, empty-input rejection, content tests, ebook read-back, media combinations and required regression groups. Use `--local` as the last argument to list unverified routes when optional document tools are absent. This flag still requires the full media toolchain. The release workflow also drives the built executable through a native terminal on each platform, converts a Unicode XML file, reads back the JSON values and checks that a pre-existing destination is skipped. Linux runs the full suite twice before publishing and records tool versions. A separate FFmpeg 9.1 job runs `bash tests/media_compat.sh`. Nightly fuzz targets cover XML, table values and EPUB parsing.
+
+The optional stress suite creates local fixtures under the test temporary directory. Allow about 1 GiB of free space for sequential runs and run with one worker. It checks one million CSV rows, a 150,000-row workbook, a 500-page PDF, 24-megapixel PNG pixels, 10 minutes of stereo PCM, a three-minute video, large queues and cancellation. It needs FFmpeg, ffprobe and pdftotext.
+
+```sh
+GOLTER_REQUIRE_TOOLS=1 GOMAXPROCS=1 go test -p=1 -parallel=1 -tags golterstress -run '^TestLarge' -timeout=15m -count=1 -v ./internal/converter
+```
+
+The regular suite checks variable frame timing, rotation, odd dimensions, surround sound, EXIF and multi-segment ICC transport. Set `GOLTER_TEST_RGB_ICC` to an RGB profile path to run `TestProfileRoundTrip` with that profile.
+
+Run a bounded local fuzz session and the queue checks with one worker.
+
+```sh
+go test -parallel=1 -run '^$' -fuzz '^FuzzXML$' -fuzztime=15s ./internal/converter
+go test -parallel=1 -v -run 'TestStreamingQueue|TestBatchBudgetAndCancellation' ./internal/...
+```
 
 ## Notes
 

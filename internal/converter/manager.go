@@ -2,6 +2,7 @@ package converter
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 )
 
@@ -19,10 +20,20 @@ func NewManager() *Manager {
 }
 
 // Register adds a converter to the manager.
-func (m *Manager) Register(c Converter) {
+func (m *Manager) Register(c Converter) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, src := range c.SupportedSourceExtensions() {
+		for _, dst := range c.SupportedTargetFormats(src) {
+			for _, registered := range m.converters {
+				if registered.CanConvert(src, dst) {
+					return fmt.Errorf("duplicate converter for %s → %s", src, dst)
+				}
+			}
+		}
+	}
 	m.converters = append(m.converters, c)
+	return nil
 }
 
 // FindConverter returns a converter that can handle the specified extensions.
@@ -59,6 +70,7 @@ func (m *Manager) GetSupportedTargetFormats(srcExt string) []string {
 	for t := range targets {
 		result = append(result, t)
 	}
+	slices.Sort(result)
 	return result
 }
 
@@ -78,5 +90,6 @@ func (m *Manager) SupportedExtensions() []string {
 	for ext := range exts {
 		result = append(result, ext)
 	}
+	slices.Sort(result)
 	return result
 }

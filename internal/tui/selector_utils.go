@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"strings"
+	"github.com/sametcn99/golter/internal/converter"
 
 	"github.com/charmbracelet/x/ansi"
 )
@@ -35,15 +35,14 @@ func (ft FileType) String() string {
 
 // getFileType returns the file type based on extension
 func getFileType(ext string) FileType {
-	ext = strings.ToLower(ext)
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
+	switch converter.Category(ext) {
+	case converter.Image:
 		return FileTypeImage
-	case ".mp4", ".avi", ".mkv", ".webm", ".mov", ".gif":
+	case converter.Video:
 		return FileTypeVideo
-	case ".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a":
+	case converter.Audio:
 		return FileTypeAudio
-	case ".pdf", ".md", ".html", ".epub", ".mobi", ".azw", ".azw3", ".fb2", ".docx", ".csv", ".xlsx", ".json", ".yaml", ".yml", ".toml", ".xml":
+	case converter.Document:
 		return FileTypeDocument
 	default:
 		return FileTypeUnknown

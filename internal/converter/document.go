@@ -41,47 +41,17 @@ func (c *DocumentConverter) Name() string {
 	return "Document Converter"
 }
 
-func (c *DocumentConverter) CanConvert(srcExt, targetExt string) bool {
-	return slices.Contains(c.SupportedTargetFormats(srcExt), normalizeExt(targetExt))
+func (c *DocumentConverter) SupportedSourceExtensions() []string { return sources(Document) }
+func (c *DocumentConverter) SupportedTargetFormats(src string) []string {
+	return targets(Document, src)
 }
 
-func (c *DocumentConverter) SupportedSourceExtensions() []string {
-	return []string{".pdf", ".md", ".html", ".docx", ".epub", ".mobi", ".azw", ".azw3", ".fb2", ".csv", ".xlsx"}
-}
-
-func (c *DocumentConverter) SupportedTargetFormats(srcExt string) []string {
-	srcExt = normalizeExt(srcExt)
-
-	switch srcExt {
-	case ".pdf":
-		return []string{".md", ".pdf"} // .pdf -> .pdf implies compression
-	case ".md":
-		return []string{".html", ".pdf", ".docx", ".epub", ".mobi", ".azw3", ".fb2"}
-	case ".html":
-		return []string{".md", ".docx", ".epub", ".mobi", ".azw3", ".fb2"}
-	case ".docx":
-		return []string{".md", ".html", ".txt"}
-	case ".csv":
-		return []string{".xlsx"}
-	case ".xlsx":
-		return []string{".csv"}
-	case ".epub":
-		return []string{".pdf", ".md", ".html", ".mobi", ".azw3", ".fb2", ".txt"}
-	case ".mobi", ".azw", ".azw3", ".fb2":
-		allTargets := []string{".epub", ".mobi", ".azw3", ".fb2", ".pdf", ".html", ".txt", ".md"}
-		filtered := make([]string, 0, len(allTargets))
-		for _, t := range allTargets {
-			if t == srcExt {
-				continue
-			}
-			filtered = append(filtered, t)
-		}
-		return filtered
-	}
-	return nil
-}
-
+func (c *DocumentConverter) CanConvert(src, dst string) bool { return supports(Document, src, dst) }
 func (c *DocumentConverter) Convert(ctx context.Context, src, target string, opts Options) error {
+	return ConvertNew(ctx, c, src, target, opts)
+}
+
+func (c *DocumentConverter) encode(ctx context.Context, src, target string, opts Options) error {
 	srcExt := normalizeExt(filepath.Ext(src))
 	targetExt := normalizeExt(filepath.Ext(target))
 
@@ -96,7 +66,7 @@ func (c *DocumentConverter) Convert(ctx context.Context, src, target string, opt
 	switch srcExt {
 	case ".pdf":
 		if targetExt == ".md" {
-			return c.convertPDFToMarkdown(ctx, src, target)
+			return c.convertPDFToMarkdown(ctx, src, target, opts)
 		} else if targetExt == ".pdf" {
 			return c.compressPDF(ctx, src, target)
 		}
@@ -104,7 +74,7 @@ func (c *DocumentConverter) Convert(ctx context.Context, src, target string, opt
 		if targetExt == ".html" {
 			return c.convertMarkdownToHTML(ctx, src, target)
 		} else if targetExt == ".pdf" {
-			return c.convertMarkdownToPDF(ctx, src, target)
+			return c.convertMarkdownToPDF(ctx, src, target, opts)
 		} else if targetExt == ".docx" {
 			return c.convertWithPandoc(ctx, src, target, opts)
 		} else if targetExt == ".epub" {
@@ -124,10 +94,8 @@ func (c *DocumentConverter) Convert(ctx context.Context, src, target string, opt
 		}
 	case ".docx":
 		return c.convertWithPandoc(ctx, src, target, opts)
-	case ".csv":
-		return c.convertCSVToExcel(ctx, src, target)
-	case ".xlsx":
-		return c.convertExcelToCSV(ctx, src, target)
+	case ".csv", ".xlsx":
+		return convertTable(ctx, src, target)
 	case ".epub":
 		switch targetExt {
 		case ".md":
@@ -135,8 +103,11 @@ func (c *DocumentConverter) Convert(ctx context.Context, src, target string, opt
 		case ".html":
 			return c.convertEPUBToHTML(ctx, src, target)
 		case ".pdf":
-			return c.convertEPUBToPDF(ctx, src, target)
+			return c.convertEPUBToPDF(ctx, src, target, opts)
 		default:
+			if err := walkEPUB(ctx, src, func(string) error { return nil }); err != nil {
+				return err
+			}
 			return c.convertEbookWithCalibre(ctx, src, target, opts)
 		}
 	case ".mobi", ".azw", ".azw3", ".fb2":

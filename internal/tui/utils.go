@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/charmbracelet/lipgloss"
+	"github.com/sametcn99/golter/internal/converter"
 )
 
 func getFormatIcon(format string) string {
@@ -82,34 +82,9 @@ func RenderHelpKey(key, desc string) string {
 	return helpKeyStyle.Render(key) + helpDescStyle.Render(" "+desc)
 }
 
-// GetFileTypeColor returns the appropriate color for a file type
-func GetFileTypeColor(ext string) lipgloss.Color {
-	switch GetFileCategory(ext) {
-	case "image":
-		return imageColor
-	case "video":
-		return videoColor
-	case "audio":
-		return audioColor
-	case "document":
-		return documentColor
-	default:
-		return textColor
-	}
-}
-
-// GetFileCategory returns the category of a file based on its extension
 func GetFileCategory(ext string) string {
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tiff":
-		return "image"
-	case ".mp4", ".avi", ".mkv", ".webm", ".mov", ".wmv", ".flv":
-		return "video"
-	case ".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a":
-		return "audio"
-	case ".pdf", ".md", ".html", ".epub", ".mobi", ".azw", ".azw3", ".fb2", ".doc", ".docx", ".txt", ".csv", ".xlsx", ".xls":
-		return "document"
-	default:
-		return "other"
+	if family := converter.Category(ext); family != "" {
+		return string(family)
 	}
+	return "other"
 }

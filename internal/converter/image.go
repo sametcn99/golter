@@ -2,6 +2,7 @@ package converter
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,8 +10,9 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 
 	webpdecode "golang.org/x/image/webp"
@@ -25,28 +27,11 @@ func (c *ImageConverter) Name() string {
 	return "Image Converter"
 }
 
-func (c *ImageConverter) isSupported(ext string) bool {
-	ext = normalizeExt(ext)
-	return slices.Contains(c.SupportedSourceExtensions(), ext)
-}
-
-func (c *ImageConverter) CanConvert(srcExt, targetExt string) bool {
-	return c.isSupported(srcExt) && c.isSupported(targetExt)
-}
-
-func (c *ImageConverter) SupportedSourceExtensions() []string {
-	return []string{".jpg", ".jpeg", ".png", ".webp"}
-}
-
-func (c *ImageConverter) SupportedTargetFormats(srcExt string) []string {
-	if !c.isSupported(srcExt) {
-		return nil
-	}
-	return []string{".jpg", ".png", ".webp"}
-}
-
+func (c *ImageConverter) SupportedSourceExtensions() []string        { return sources(Image) }
+func (c *ImageConverter) SupportedTargetFormats(src string) []string { return targets(Image, src) }
+func (c *ImageConverter) CanConvert(src, dst string) bool            { return supports(Image, src, dst) }
 func (c *ImageConverter) Convert(ctx context.Context, src, target string, opts Options) error {
-	return stagedOutput(ctx, target, func(temp string) error { return c.encode(ctx, src, temp, opts) }, os.Rename)
+	return ConvertNew(ctx, c, src, target, opts)
 }
 
 func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Options) (err error) {
@@ -60,11 +45,35 @@ func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Op
 	// Decode image
 	var img image.Image
 	var format string
-	input := bufio.NewReader(file)
+	var prefix bytes.Buffer
+	reader := contextReader{ctx, file}
+	cfg, format, err := image.DecodeConfig(io.TeeReader(io.LimitReader(reader, 8<<20), &prefix))
+	if err != nil {
+		return fmt.Errorf("image header: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 64_000_000/cfg.Height {
+		return errors.New("image exceeds 64 megapixel limit")
+	}
+	meta, err := inspectImage(ctx, file, format)
+	if err != nil {
+		return fmt.Errorf("image metadata: %w", err)
+	}
+	input := bufio.NewReader(io.MultiReader(&prefix, reader))
 	header, _ := input.Peek(12)
 	if len(header) == 12 && string(header[:4]) == "RIFF" && string(header[8:]) == "WEBP" {
 		format = "webp"
-		img, err = webpdecode.Decode(input)
+		if meta.losslessOffset > 12 {
+			native, e := webpdecode.DecodeConfig(meta.losslessReader(file))
+			if e != nil || native.Width != cfg.Width || native.Height != cfg.Height {
+				return errors.New("invalid WebP canvas size")
+			}
+			img, err = webpdecode.Decode(contextReader{ctx, meta.losslessReader(file)})
+		} else {
+			img, err = webpdecode.Decode(input)
+		}
 	} else {
 		img, format, err = image.Decode(input)
 	}
@@ -76,6 +85,9 @@ func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Op
 		return err
 	}
 
+	if meta.orientation > 1 {
+		img = orientedImage{img, meta.orientation}
+	}
 	// Parse quality option
 	quality := parseQuality(opts)
 
@@ -88,18 +100,26 @@ func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Op
 
 	// Encode to target format with optimized settings
 	targetLower := strings.ToLower(target)
+	var w io.Writer = outFile
+	if !strings.HasSuffix(targetLower, ".webp") {
+		w, err = meta.writer(outFile, filepath.Ext(targetLower))
+		if err != nil {
+			return err
+		}
+	}
+
 	switch {
 	case strings.HasSuffix(targetLower, ".png"):
 		encoder := png.Encoder{
-			CompressionLevel: getPNGCompressionLevel(quality),
+			CompressionLevel: pngLevel(opts),
 		}
-		if err := encoder.Encode(outFile, img); err != nil {
+		if err := encoder.Encode(w, img); err != nil {
 			return fmt.Errorf("failed to encode PNG: %w", err)
 		}
 		return nil
 
 	case strings.HasSuffix(targetLower, ".jpg"), strings.HasSuffix(targetLower, ".jpeg"):
-		if err := jpeg.Encode(outFile, img, &jpeg.Options{Quality: quality}); err != nil {
+		if err := jpeg.Encode(w, img, &jpeg.Options{Quality: quality}); err != nil {
 			return fmt.Errorf("failed to encode JPEG: %w", err)
 		}
 		return nil
@@ -112,12 +132,24 @@ func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Op
 			draw.Draw(straight, straight.Bounds(), img, img.Bounds().Min, draw.Src)
 		}
 		pixels := &image.RGBA{Pix: straight.Pix, Stride: straight.Stride, Rect: straight.Rect}
-		if err := webp.Encode(outFile, pixels, &webp.Options{
+		var encoded bytes.Buffer
+		if meta.profile != nil {
+			w = &encoded
+		}
+		if err := webp.Encode(w, pixels, &webp.Options{
 			Quality:  float32(quality),
 			Lossless: quality >= 92,
 			Exact:    quality >= 92,
 		}); err != nil {
 			return fmt.Errorf("failed to encode WebP: %w", err)
+		}
+		if meta.profile != nil {
+			data, e := webp.SetMetadata(encoded.Bytes(), meta.profile, "ICCP")
+			if e != nil {
+				return e
+			}
+			_, e = outFile.Write(data)
+			return e
 		}
 		return nil
 
@@ -128,26 +160,31 @@ func (c *ImageConverter) encode(ctx context.Context, src, target string, opts Op
 
 // parseQuality extracts and normalizes quality from options
 func parseQuality(opts Options) int {
-	quality := 80 // Default
-	q := opts.Quality
-	if q != "" {
-		switch {
-		case strings.Contains(q, "High"):
-			quality = 92
-		case strings.Contains(q, "Balanced"), strings.Contains(q, "Medium"):
-			quality = 75
-		case strings.Contains(q, "Compact"), strings.Contains(q, "Low"):
-			quality = 55
-		}
+	switch opts.profile() {
+	case High, Lossless:
+		return 92
+	case Balanced:
+		return 75
+	case Compact:
+		return 55
+	default:
+		return 80
 	}
-	return quality
+}
+
+func pngLevel(o Options) png.CompressionLevel {
+	if o.profile() == Fast {
+		return png.BestSpeed
+	}
+	if o.profile() == Maximum {
+		return png.BestCompression
+	}
+	return getPNGCompressionLevel(parseQuality(o))
 }
 
 // getPNGCompressionLevel returns the appropriate PNG compression level
 func getPNGCompressionLevel(quality int) png.CompressionLevel {
 	switch {
-	case quality >= 90:
-		return png.NoCompression
 	case quality >= 70:
 		return png.DefaultCompression
 	default:

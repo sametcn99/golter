@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/sametcn99/golter/internal/converter"
 	"time"
 )
 
@@ -12,6 +13,8 @@ const (
 	StateSelectingAction
 	StateSelectingFormat
 	StateSelectingQuality
+	StatePlanning
+	StateReview
 	StateConverting
 	StateDone
 	StateQuitting
@@ -28,6 +31,10 @@ func (s State) String() string {
 		return "Format Selection"
 	case StateSelectingQuality:
 		return "Quality Selection"
+	case StatePlanning:
+		return "Checking files"
+	case StateReview:
+		return "Review"
 	case StateConverting:
 		return "Converting"
 	case StateDone:
@@ -39,21 +46,16 @@ func (s State) String() string {
 	}
 }
 
-type conversionResult struct {
-	path       string
-	outputPath string
-	err        error
-	duration   time.Duration
-}
+type planned []converter.Plan
 
 type batchResult struct {
-	results  []conversionResult
+	results  []converter.Result
 	duration time.Duration
 }
 
 type fileFinished struct {
 	index  int
-	result conversionResult
+	result converter.Result
 }
 
 type checkUpdateMsg struct {

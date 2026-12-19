@@ -57,14 +57,14 @@ func TestDocDataConverter_Conversions(t *testing.T) {
 	}
 
 	t.Run("JSON->YAML", func(t *testing.T) {
-		yamlPath := filepath.Join(tmpDir, "sample.yaml")
+		yamlPath := filepath.Join(t.TempDir(), "sample.yaml")
 		if err := c.Convert(context.Background(), jsonPath, yamlPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->YAML) failed: %v", err)
 		}
 	})
 
 	t.Run("YAML->JSON", func(t *testing.T) {
-		yamlPath := filepath.Join(tmpDir, "sample.yaml")
+		yamlPath := filepath.Join(t.TempDir(), "sample.yaml")
 		if err := c.Convert(context.Background(), jsonPath, yamlPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->YAML) failed: %v", err)
 		}
@@ -76,14 +76,14 @@ func TestDocDataConverter_Conversions(t *testing.T) {
 	})
 
 	t.Run("JSON->XML", func(t *testing.T) {
-		xmlPath := filepath.Join(tmpDir, "sample.xml")
+		xmlPath := filepath.Join(t.TempDir(), "sample.xml")
 		if err := c.Convert(context.Background(), jsonPath, xmlPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->XML) failed: %v", err)
 		}
 	})
 
 	t.Run("XML->JSON", func(t *testing.T) {
-		xmlPath := filepath.Join(tmpDir, "sample.xml")
+		xmlPath := filepath.Join(t.TempDir(), "sample.xml")
 		if err := c.Convert(context.Background(), jsonPath, xmlPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->XML) failed: %v", err)
 		}
@@ -95,14 +95,14 @@ func TestDocDataConverter_Conversions(t *testing.T) {
 	})
 
 	t.Run("JSON->CSV", func(t *testing.T) {
-		csvPath := filepath.Join(tmpDir, "sample.csv")
+		csvPath := filepath.Join(t.TempDir(), "sample.csv")
 		if err := c.Convert(context.Background(), jsonPath, csvPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->CSV) failed: %v", err)
 		}
 	})
 
 	t.Run("CSV->JSON", func(t *testing.T) {
-		csvPath := filepath.Join(tmpDir, "sample.csv")
+		csvPath := filepath.Join(t.TempDir(), "sample.csv")
 		if err := c.Convert(context.Background(), jsonPath, csvPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->CSV) failed: %v", err)
 		}
@@ -126,14 +126,14 @@ func TestDocDataConverter_Conversions(t *testing.T) {
 	})
 
 	t.Run("JSON->XLSX", func(t *testing.T) {
-		xlsxPath := filepath.Join(tmpDir, "sample.xlsx")
+		xlsxPath := filepath.Join(t.TempDir(), "sample.xlsx")
 		if err := c.Convert(context.Background(), jsonPath, xlsxPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->XLSX) failed: %v", err)
 		}
 	})
 
 	t.Run("XLSX->JSON", func(t *testing.T) {
-		xlsxPath := filepath.Join(tmpDir, "sample.xlsx")
+		xlsxPath := filepath.Join(t.TempDir(), "sample.xlsx")
 		if err := c.Convert(context.Background(), jsonPath, xlsxPath, Options{}); err != nil {
 			t.Fatalf("Convert(JSON->XLSX) failed: %v", err)
 		}
@@ -145,7 +145,7 @@ func TestDocDataConverter_Conversions(t *testing.T) {
 	})
 
 	t.Run("YAML->TOML", func(t *testing.T) {
-		yamlPath := filepath.Join(tmpDir, "sample.yaml")
+		yamlPath := filepath.Join(t.TempDir(), "sample.yaml")
 		yamlPayload := []byte("name: Ada\nage: 42\n")
 		if err := os.WriteFile(yamlPath, yamlPayload, 0644); err != nil {
 			t.Fatalf("failed to write yaml file: %v", err)

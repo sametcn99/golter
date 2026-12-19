@@ -2,10 +2,12 @@ package tui
 
 import (
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sametcn99/golter/internal/converter"
 	"github.com/sametcn99/golter/internal/version"
 )
 
@@ -39,6 +41,10 @@ func (m Model) View() string {
 	case StateSelectingQuality:
 		m.renderQualityState(&s)
 
+	case StatePlanning:
+		s.WriteString(m.spinner.View() + " " + m.currentStatus + "  Ctrl+C to cancel")
+	case StateReview:
+		s.WriteString(stateTitleStyle.Render("Review before conversion") + "\n" + m.visibleLines())
 	case StateConverting:
 		m.renderConvertingState(&s)
 
@@ -112,14 +118,22 @@ func (m Model) renderFormatState(s *strings.Builder) {
 }
 
 func (m Model) renderQualityState(s *strings.Builder) {
-	s.WriteString(stateTitleStyle.Render("Select compression quality") + "\n")
-	s.WriteString(mutedStyle.Render(fmt.Sprintf("  Compressing %d file(s)", len(m.selectedFiles))) + "\n\n")
+	title := "Select compression quality"
+	if m.target != "" {
+		title = "Select output profile for " + m.target
+	}
+	s.WriteString(stateTitleStyle.Render(title) + "\n")
+	s.WriteString(mutedStyle.Render(fmt.Sprintf("  Processing %d file(s)", len(m.selectedFiles))) + "\n\n")
 
 	for i, q := range m.qualityOptions {
+		label := string(q)
+		if q == converter.Custom {
+			label += "  ← " + m.wav.String() + " →"
+		}
 		if m.cursor == i {
-			s.WriteString(selectedMenuItemStyle.Render(q) + "\n")
+			s.WriteString(selectedMenuItemStyle.Render(label) + "\n")
 		} else {
-			s.WriteString(menuItemStyle.Render(q) + "\n")
+			s.WriteString(menuItemStyle.Render(label) + "\n")
 		}
 	}
 }
@@ -150,22 +164,48 @@ func (m Model) renderConvertingState(s *strings.Builder) {
 	s.WriteString("\n" + mutedStyle.Render("  Press Ctrl+C to cancel") + "\n")
 }
 
+func (m Model) reportLines() []string {
+	text := m.output
+	if m.state == StateReview {
+		var lines []string
+		for _, p := range m.plans {
+			label := fmt.Sprintf("%s → %s · %s %s", filepath.Base(p.Source), filepath.Base(p.Destination), p.Engine, p.Profile)
+			if p.Profile == converter.Custom {
+				label += " " + p.WAV.String()
+			}
+			if p.Err != nil {
+				label += " · will not run: " + p.Err.Error()
+			}
+			lines = append(lines, label)
+			for _, w := range p.Warnings {
+				lines = append(lines, "  "+w)
+			}
+		}
+		text = strings.Join(lines, "\n")
+	}
+	return strings.Split(ansi.Hardwrap(ansi.Strip(text), max(m.width-8, 10), true), "\n")
+}
+
+func (m Model) maxScroll() int { return max(0, len(m.reportLines())-max(4, m.height-11)) }
+func (m Model) visibleLines() string {
+	lines := m.reportLines()
+	size := max(4, m.height-11)
+	start := min(m.scroll, max(0, len(lines)-size))
+	end := min(len(lines), start+size)
+	out := strings.Join(lines[start:end], "\n")
+	if len(lines) > size {
+		out += fmt.Sprintf("\n↑↓  %d–%d / %d", start+1, end, len(lines))
+	}
+	return out
+}
+
 func (m Model) renderDoneState(s *strings.Builder) {
 	if m.err != nil {
-		// Error box
-		errorBox := errorBoxStyle.Render(
-			errorStyle.Render(fmt.Sprintf("%s Conversion Failed\n\n", iconError)) +
-				m.err.Error(),
-		)
-		s.WriteString(errorBox + "\n")
+		s.WriteString(errorStyle.Render("No files converted") + "\n")
 	} else {
-		// Success box
-		successBox := successBoxStyle.Render(
-			successStyle.Render(fmt.Sprintf("%s Conversion Complete!\n\n", iconSuccess)) +
-				m.output,
-		)
-		s.WriteString(successBox + "\n")
+		s.WriteString(stateTitleStyle.Render("Conversion results") + "\n")
 	}
+	s.WriteString(m.visibleLines() + "\n")
 }
 
 func (m Model) renderQuittingState(s *strings.Builder) {
@@ -199,6 +239,8 @@ func (m Model) renderFooter() string {
 			RenderHelpKey("Esc", "Back"),
 			RenderHelpKey("q", "Quit"),
 		}
+	case StateReview:
+		shortcuts = []string{RenderHelpKey("Enter", "Continue"), RenderHelpKey("Esc", "Back"), RenderHelpKey("↑↓", "Scroll")}
 	case StateDone:
 		shortcuts = []string{
 			RenderHelpKey("Esc", "New conversion"),

@@ -3,7 +3,7 @@ package converter
 import (
 	"context"
 	"fmt"
-	"io"
+
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,13 +13,7 @@ import (
 )
 
 func (c *DocumentConverter) convertHTMLToMarkdown(ctx context.Context, src, target string) error {
-	f, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("failed to open HTML file: %w", err)
-	}
-	defer f.Close()
-
-	b, err := io.ReadAll(f)
+	b, err := readDocument(ctx, src)
 	if err != nil {
 		return fmt.Errorf("failed to read HTML file: %w", err)
 	}
@@ -38,7 +32,7 @@ func (c *DocumentConverter) convertHTMLToMarkdown(ctx context.Context, src, targ
 }
 
 func (c *DocumentConverter) convertHTMLToEPUB(ctx context.Context, src, target string) error {
-	source, err := os.ReadFile(src)
+	source, err := readDocument(ctx, src)
 	if err != nil {
 		return fmt.Errorf("failed to read HTML file: %w", err)
 	}
