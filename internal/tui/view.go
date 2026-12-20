@@ -205,6 +205,9 @@ func (m Model) renderDoneState(s *strings.Builder) {
 	} else {
 		s.WriteString(stateTitleStyle.Render("Conversion results") + "\n")
 	}
+	if m.notice != "" {
+		s.WriteString(ansi.Strip(m.notice) + "\n")
+	}
 	s.WriteString(m.visibleLines() + "\n")
 }
 
@@ -243,7 +246,10 @@ func (m Model) renderFooter() string {
 		shortcuts = []string{RenderHelpKey("Enter", "Continue"), RenderHelpKey("Esc", "Back"), RenderHelpKey("↑↓", "Scroll")}
 	case StateDone:
 		shortcuts = []string{
-			RenderHelpKey("Esc", "New conversion"),
+			RenderHelpKey("R", "Retry failed"),
+			RenderHelpKey("C", "Resolve conflicts"),
+			RenderHelpKey("E", "Export JSON"),
+			RenderHelpKey("N", "New"),
 			RenderHelpKey("q", "Quit"),
 		}
 	}

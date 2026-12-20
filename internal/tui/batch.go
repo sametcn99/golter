@@ -52,13 +52,26 @@ func (m Model) chooseProfile(target string) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) prepare(profile converter.Profile) (tea.Model, tea.Cmd) {
+	m.profile = profile
+	m.retryIndices = nil
+	m.duration = 0
+	return m.plan(nil, false)
+}
+
+func (m Model) plan(previous []converter.Result, resolve bool) (tea.Model, tea.Cmd) {
+	m.notice = ""
 	m.state = StatePlanning
 	m.scroll = 0
 	m.currentStatus = "Checking inputs and dependencies..."
 	m.batchCtx, m.cancelCtx = context.WithCancel(context.Background())
 	return m, func() tea.Msg {
-		plans := m.manager.PlanBatch(m.batchCtx, m.selectedFiles, m.target, profile)
-		if profile == converter.Custom {
+		var plans []converter.Plan
+		if previous == nil {
+			plans = m.manager.PlanBatch(m.batchCtx, m.selectedFiles, m.target, m.profile)
+		} else {
+			plans = m.manager.Replan(m.batchCtx, previous, m.target, m.profile, resolve)
+		}
+		if m.profile == converter.Custom {
 			for i := range plans {
 				plans[i].WAV = m.wav
 			}
@@ -74,7 +87,11 @@ func (m Model) startBatch() (tea.Model, tea.Cmd) {
 	m.currentFile = ""
 	m.progressCurrent = 0
 	m.progressTotal = len(m.plans)
-	m.results = make([]converter.Result, len(m.plans))
+	if len(m.retryIndices) == 0 {
+		m.results = make([]converter.Result, len(m.plans))
+	} else {
+		m.results = slices.Clone(m.results)
+	}
 	m.nextIndex = 0
 	slots := converter.BatchSlots(m.plans)
 	var cmds []tea.Cmd
@@ -95,6 +112,9 @@ func (m *Model) nextFile() tea.Cmd {
 }
 
 func (m *Model) finish(b batchResult) {
+	m.results = b.results
+	m.retryIndices = nil
+	m.duration += b.duration
 	m.state = StateDone
 	m.scroll = 0
 	counts := map[converter.Status]int{}
@@ -112,9 +132,9 @@ func (m *Model) finish(b batchResult) {
 		}
 	}
 	n := counts[converter.Success] + counts[converter.Warning]
-	title := fmt.Sprintf("Converted %d/%d files in %s", n, len(b.results), formatDuration(b.duration))
+	title := fmt.Sprintf("Converted %d/%d files in %s", n, len(b.results), formatDuration(m.duration))
 	if counts[converter.Success] == len(b.results) {
-		title = fmt.Sprintf("Successfully converted %d files in %s", n, formatDuration(b.duration))
+		title = fmt.Sprintf("Successfully converted %d files in %s", n, formatDuration(m.duration))
 	}
 	m.output = fmt.Sprintf("%s\n%d OK · %d warnings · %d skipped · %d cancelled · %d failed\n\n%s", title, counts[converter.Success], counts[converter.Warning], counts[converter.Skipped], counts[converter.Cancelled], counts[converter.Failed], strings.Join(lines, "\n"))
 	m.err = nil

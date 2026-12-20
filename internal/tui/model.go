@@ -42,6 +42,10 @@ type Model struct {
 	cancelCtx       context.CancelFunc
 	batchCtx        context.Context
 	results         []converter.Result
+	retryIndices    []int
+	profile         converter.Profile
+	duration        time.Duration
+	notice          string
 	plans           []converter.Plan
 	scroll          int
 	nextIndex       int

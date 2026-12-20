@@ -118,6 +118,22 @@ The [approved route list](internal/converter/testdata/routes.txt) contains 154 d
 
 Golter checks available tools, supported profiles and destination conflicts before a batch starts. A review appears for warnings, errors or skips. Press Enter to continue with eligible files or Esc to go back. Use ↑ and ↓ to scroll the review and results. The final screen distinguishes successes, warnings, skips, cancellations and failures, with the selected engine, elapsed time and byte difference. A compressed file may be larger than the source.
 
+### Recover a batch
+
+| Results key | Action |
+| --- | --- |
+| R | Retry only failed and cancelled files with the original format, profile and WAV settings. |
+| C | Review numbered alternatives such as `photo (1).jpg` for skipped conflicts. |
+| E | Export all current results, including errors, warnings, paths and byte counts, to a new `golter-results-*.json` file in the working directory. |
+| N or Esc | Clear the batch and select new files. |
+
+R and C check the inputs and dependencies again. Press Enter to run the reviewed
+subset or Esc in the review to keep the previous results. The report keeps one
+row per original file and updates only retried rows. Successful outputs and
+outputs with warnings stay untouched. If a proposed name is taken before the
+file is published, the result remains a conflict. Press C again for another name.
+Export before starting a new batch if you need to keep the report.
+
 Each conversion writes into a private directory beside its destination. Golter checks the output before publishing it with a no-replace operation. Cancellation stops queued work and waits for active jobs. A completed file stays published if a later job fails. One heavy job runs at a time. Small structured documents can use up to four slots.
 
 | Target or source | Behavior |

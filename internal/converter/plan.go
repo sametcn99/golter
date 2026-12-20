@@ -149,18 +149,66 @@ func (t *toolsAvailable) checkEncoder(ctx context.Context, ext string) error {
 
 func (m *Manager) PlanBatch(ctx context.Context, files []string, target string, profile Profile) []Plan {
 	jobs := make([]Plan, len(files))
-	counts := make(map[string]int)
-	var tools toolsAvailable
 	for i, src := range files {
 		dst := outputPath(src, target)
 		jobs[i] = Plan{Source: src, Destination: dst, Profile: profile, Engine: "built-in"}
-		counts[destinationKey(dst)]++
+	}
+	return m.prepareBatch(ctx, jobs, false)
+}
+
+// Replan reruns input and tool checks without reusing stale file identities.
+// Ordinary retries keep the reviewed path, including a previously numbered name.
+func (m *Manager) Replan(ctx context.Context, previous []Result, target string, profile Profile, resolve bool) []Plan {
+	jobs := make([]Plan, len(previous))
+	for i, r := range previous {
+		dst := r.Destination
+		if resolve || dst == "" {
+			dst = outputPath(r.Source, target)
+		}
+		jobs[i] = Plan{Source: r.Source, Destination: dst, Profile: profile, Engine: "built-in"}
+	}
+	return m.prepareBatch(ctx, jobs, resolve)
+}
+
+func availableName(ctx context.Context, dst string, reserved map[string]int) (string, error) {
+	ext := filepath.Ext(dst)
+	stem := strings.TrimSuffix(dst, ext)
+	for n := 1; ; n++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		name := fmt.Sprintf("%s (%d)%s", stem, n, ext)
+		if reserved[destinationKey(name)] != 0 {
+			continue
+		}
+		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
+			return name, nil
+		} else if err != nil {
+			return "", err
+		}
+	}
+}
+
+func (m *Manager) prepareBatch(ctx context.Context, jobs []Plan, resolve bool) []Plan {
+	counts := make(map[string]int)
+	var tools toolsAvailable
+	for _, j := range jobs {
+		counts[destinationKey(j.Destination)]++
 	}
 	for i := range jobs {
 		j := &jobs[i]
 		if ctx.Err() != nil {
 			j.Err = ctx.Err()
 			continue
+		}
+		if resolve {
+			name, err := availableName(ctx, j.Destination, counts)
+			if err != nil {
+				j.Err = err
+				continue
+			}
+			j.Destination = name
+			counts[destinationKey(name)]++
 		}
 		if counts[destinationKey(j.Destination)] > 1 {
 			j.Err = fmt.Errorf("multiple inputs target %s", j.Destination)

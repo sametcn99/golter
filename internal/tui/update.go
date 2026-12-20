@@ -71,6 +71,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, nil
 			}
 		}
+		if m.state == StateDone {
+			switch msg.String() {
+			case "r", "R":
+				return m.retry(false)
+			case "c", "C":
+				return m.retry(true)
+			case "e", "E":
+				return m.exportResults(), nil
+			case "n", "N":
+				return m.newBatch(), nil
+			}
+		}
 		if m.state == StateReview && msg.String() == "enter" {
 			return m.startBatch()
 		}
@@ -90,6 +102,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cancelCtx = nil
 				m.batchCtx = nil
 				m.plans = nil
+				if len(m.retryIndices) > 0 {
+					m.retryIndices = nil
+					m.state = StateDone
+					m.scroll = 0
+					return m, nil
+				}
 				m.state = StateSelectingAction
 				m.cursor = 0
 				return m, nil
@@ -102,14 +120,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.cursor = 0
 				return m, nil
 			case StateDone:
-				m.state = StateSelecting
-				m.selectedFiles = nil
-				m.selector.ClearSelection()
-				m.err = nil
-				m.output = ""
-				m.progressCurrent = 0
-				m.progressTotal = 0
-				return m, nil
+				return m.newBatch(), nil
 			}
 		}
 
@@ -133,6 +144,20 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case planned:
 		m.plans = msg
+		if len(m.retryIndices) > 0 {
+			if m.batchCtx.Err() != nil {
+				m.cancelCtx()
+				m.cancelCtx = nil
+				m.batchCtx = nil
+				m.plans = nil
+				m.retryIndices = nil
+				m.state = StateDone
+				m.notice = "Review cancelled"
+			} else {
+				m.state = StateReview
+			}
+			return m, nil
+		}
 		if m.batchCtx.Err() == nil {
 			for _, p := range msg {
 				if p.Err != nil || len(p.Warnings) > 0 {
@@ -143,13 +168,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m.startBatch()
 	case fileFinished:
-		m.results[msg.index] = msg.result
+		m.results[m.resultIndex(msg.index)] = msg.result
 		m.progressCurrent++
 		m.currentFile = msg.result.Source
 		if m.batchCtx.Err() != nil {
 			for m.nextIndex < len(m.plans) {
 				i := m.nextIndex
-				m.results[i] = m.plans[i].Execute(m.batchCtx)
+				m.results[m.resultIndex(i)] = m.plans[i].Execute(m.batchCtx)
 				m.progressCurrent++
 				m.nextIndex++
 			}
